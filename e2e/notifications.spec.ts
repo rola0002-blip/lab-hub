@@ -195,8 +195,61 @@ test('a dead registration is renewed by one press; a manual reset stays availabl
   await expect.poll(() => calls.length).toBe(3)
   expect(calls[2]).toBe(W23_EP + '-renewed-2')
   expect(await page.evaluate(() => (window as unknown as { __push: { unsubscribes: number } }).__push.unsubscribes)).toBe(2)
-  await expect(reset).toHaveCount(0)
   await expect(sentLine).toBeVisible()
+  // The SECOND result is on screen (it carries canReset again): the reset offer
+  // must not come back. Checked here, not while the request is in flight — the
+  // button is also absent then, whatever the once-only rule does.
+  await expect(dialog.getByRole('button', { name: /Still nothing\?/ })).toHaveCount(0)
+  // The button that held the focus is gone: the focus is on the result line.
+  await expect(sentLine).toBeFocused()
+})
+
+test('a manual reset that fails says so and sends no second test', async ({ page }) => {
+  const calls: (string | null)[] = []
+  const deleted: string[] = []
+  // All intercepts BEFORE the navigation (v0.27.1: a mid-page route severs SSE).
+  // No public key: a new registration cannot be made, so the reset fails.
+  await page.route('**/api/push/vapid', (route) => route.fulfill({ json: { publicKey: '' } }))
+  await page.route('**/api/push/subscription', async (route) => {
+    const req = route.request()
+    if (req.method() === 'DELETE') deleted.push((req.postDataJSON() as { endpoint: string }).endpoint)
+    await route.fulfill({ status: 200, json: { ok: true } })
+  })
+  await page.route('**/api/push/test', async (route) => {
+    calls.push((route.request().postDataJSON() as { endpoint?: string } | null)?.endpoint ?? null)
+    await route.fulfill({
+      json: {
+        ok: true, enabled: true, devices: 1, sent: 1,
+        thisDevice: { result: 'sent', service: 'google', statusCode: null, reason: null },
+        failures: [],
+      },
+    })
+  })
+  await fakeSubscribedDevice(page)
+  await page.goto('/chat')
+  await waitForHydration(page)
+
+  await page.getByRole('button', { name: 'Notifications', exact: true }).click()
+  await page.getByRole('button', { name: /Send a test notification/ }).click()
+  const dialog = page.getByRole('dialog', { name: 'Get notified' })
+  await dialog.getByRole('button', { name: 'Send test notification' }).click()
+  await expect(dialog.getByText('Sent to this device. It arrives in a few seconds.', { exact: true })).toBeVisible()
+
+  await dialog.getByRole('button', { name: 'Still nothing? Reset notifications on this device' }).click()
+  const failed = dialog.getByText(
+    'LabHub could not reset notifications on this device. Enable notifications again. If the problem stays, close LabHub and open it again.',
+    { exact: true },
+  )
+  await expect(failed).toBeVisible()
+  await expect(failed).toBeFocused()
+  // No second test: with no registration on this device it would report the
+  // account's OTHER devices.
+  expect(calls).toEqual([W23_EP])
+  expect(deleted).toEqual([W23_EP])
+  await expect(dialog.getByText(/^Sent to/)).toHaveCount(0)
+  // This device has no registration now, so the wizard offers to enable it again.
+  await expect(dialog.getByRole('button', { name: 'Enable notifications' })).toBeVisible()
+  await expect(dialog.getByRole('button', { name: /Still nothing\?/ })).toHaveCount(0)
 })
 
 // Task 8 (v0.32.0): every qualifying message alerts — the 3 s burst throttle

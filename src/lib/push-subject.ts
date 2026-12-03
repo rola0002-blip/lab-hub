@@ -24,19 +24,23 @@ export function isPublicHost(hostname: string): boolean {
   return !NON_PUBLIC_SUFFIXES.some((s) => h === s || h.endsWith(`.${s}`))
 }
 
+// A URI scheme is case-insensitive (RFC 3986 §3.1): MAILTO: and HTTPS: are valid.
+const MAILTO = /^mailto:/i
+
 export function isValidVapidSubject(subject: string): boolean {
   if (/\s/.test(subject)) return false // Apple also rejects "mailto: a@b.c"
-  if (subject.startsWith('mailto:')) return /^mailto:[^@<>?]+@[^@<>?]+$/.test(subject)
+  if (MAILTO.test(subject)) return /^mailto:[^@<>?]+@[^@<>?]+$/i.test(subject)
   try {
     const u = new URL(subject)
-    return u.protocol === 'https:' && u.hostname.length > 0
+    // No credentials: the subject is signed into every push, and every push service reads it.
+    return u.protocol === 'https:' && u.hostname.length > 0 && !u.username && !u.password
   } catch {
     return false
   }
 }
 
 function hostOf(subject: string): string {
-  if (subject.startsWith('mailto:')) return subject.slice(subject.lastIndexOf('@') + 1)
+  if (MAILTO.test(subject)) return subject.slice(subject.lastIndexOf('@') + 1)
   try {
     return new URL(subject).hostname
   } catch {
@@ -54,7 +58,8 @@ export type VapidSubject = {
 // Order: an explicit valid VAPID_SUBJECT → the origin of a public https APP_URL →
 // the old placeholder (dev and plain-HTTP installs, where iOS push cannot work anyway).
 export function resolveVapidSubject(input: { VAPID_SUBJECT?: string; APP_URL: string }): VapidSubject {
-  const explicit = input.VAPID_SUBJECT?.trim()
+  // The scheme is sent in lower case: how Apple treats "MAILTO:" is not measured.
+  const explicit = input.VAPID_SUBJECT?.trim().replace(/^(mailto|https):/i, (m) => m.toLowerCase())
   if (explicit && isValidVapidSubject(explicit)) {
     return { subject: explicit, source: 'VAPID_SUBJECT', appleSafe: isPublicHost(hostOf(explicit)) }
   }

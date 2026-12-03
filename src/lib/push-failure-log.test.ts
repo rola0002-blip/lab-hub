@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from 'vitest'
-import { noteFailure, _resetFailureLogForTests, FAILURE_LOG_WINDOW_MS } from './push-failure-log'
+import { noteFailure, failureKind, _resetFailureLogForTests, FAILURE_LOG_WINDOW_MS, FAILURE_LOG_MAX_KINDS } from './push-failure-log'
 
 describe('noteFailure', () => {
   beforeEach(() => _resetFailureLogForTests())
@@ -34,5 +34,38 @@ describe('noteFailure', () => {
     expect(noteFailure('k', 1_000)).toBe(0)
     _resetFailureLogForTests()
     expect(noteFailure('k', 1_001)).toBe(0)
+  })
+
+  it('holds at most FAILURE_LOG_MAX_KINDS kinds: the kind logged longest ago makes room', () => {
+    for (let i = 0; i < FAILURE_LOG_MAX_KINDS; i++) expect(noteFailure(`k${i}`, 1_000 + i)).toBe(0)
+    expect(noteFailure('k0', 2_000)).toBeNull() // still held: silent inside its window
+    expect(noteFailure('new', 2_001)).toBe(0) // evicts k0, the kind logged longest ago
+    expect(noteFailure('k0', 2_002)).toBe(0) // forgotten, so it is logged again (and evicts k1)
+    expect(noteFailure('k2', 2_003)).toBeNull() // every other kind is still held
+    expect(noteFailure(`k${FAILURE_LOG_MAX_KINDS - 1}`, 2_004)).toBeNull()
+  })
+
+  it('a kind that is logged again after its window moves to the end of the queue', () => {
+    expect(noteFailure('old', 1_000)).toBe(0)
+    for (let i = 0; i < FAILURE_LOG_MAX_KINDS - 1; i++) expect(noteFailure(`k${i}`, 1_001)).toBe(0)
+    expect(noteFailure('old', 1_000 + FAILURE_LOG_WINDOW_MS)).toBe(0) // logged again: now the newest
+    expect(noteFailure('new', 1_001 + FAILURE_LOG_WINDOW_MS)).toBe(0) // evicts k0, not 'old'
+    expect(noteFailure('old', 1_002 + FAILURE_LOG_WINDOW_MS)).toBeNull()
+  })
+})
+
+describe('failureKind', () => {
+  it('a bare-token reason is part of the kind', () => {
+    expect(failureKind({ service: 'apple', statusCode: 403, reason: 'BadJwtToken' })).toBe('apple:403:BadJwtToken')
+    expect(failureKind({ service: 'mozilla', statusCode: null, reason: 'ECONNRESET' })).toBe('mozilla:none:ECONNRESET')
+  })
+
+  it('free text, an over-long token and no reason are NOT part of the kind', () => {
+    const base = { service: 'google', statusCode: 503 }
+    expect(failureKind({ ...base, reason: 'Service Unavailable request id 8f3a91' })).toBe('google:503:')
+    expect(failureKind({ ...base, reason: 'Service Unavailable request id 77b2c0' })).toBe('google:503:')
+    expect(failureKind({ ...base, reason: 'x'.repeat(41) })).toBe('google:503:')
+    expect(failureKind({ ...base, reason: '8f3a91' })).toBe('google:503:') // a bare number or id is not a reason name
+    expect(failureKind({ ...base, reason: null })).toBe('google:503:')
   })
 })

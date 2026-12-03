@@ -58,7 +58,20 @@ describe('classifyPushError', () => {
     expect(classifyPushError({ statusCode: 400, body: '{"reason":"<>"}' }).reason).toBeNull()
   })
 
-  it('429 and 5xx → unavailable', () => {
+  it('a URL in an error text is dropped: it can be a push endpoint (a capability URL)', () => {
+    expect(classifyPushError({ message: 'connect ECONNREFUSED https://fcm.googleapis.com/fcm/send/SECRETTOKEN' }).reason).toBe('connect ECONNREFUSED')
+    const c = classifyPushError({
+      statusCode: 400,
+      body: 'A valid endpoint should be specified as such: https://fcm.googleapis.com/wp/dHIoDxE7:APA91bH or fcm.googleapis.com/fcm/send/SECRETTOKEN',
+    })
+    expect(c.reason).toBe('A valid endpoint should be specified as such: or')
+    expect(classifyPushError({ statusCode: 403, body: '{"reason":"see https://web.push.apple.com/SECRETTOKEN"}' }).reason).toBe('see')
+    // A reason that is ONLY a URL leaves nothing.
+    expect(classifyPushError({ statusCode: 400, body: 'https://web.push.apple.com/SECRETTOKEN' }).reason).toBeNull()
+  })
+
+  it('408, 429 and 5xx → unavailable', () => {
+    expect(classifyPushError({ statusCode: 408 }).result).toBe('unavailable')
     expect(classifyPushError({ statusCode: 429 }).result).toBe('unavailable')
     expect(classifyPushError({ statusCode: 503, body: 'Service Unavailable' })).toEqual({ result: 'unavailable', statusCode: 503, reason: 'Service Unavailable' })
   })
@@ -141,24 +154,37 @@ describe('pushTestMessage', () => {
     expect(m.canReset).toBe(true)
   })
 
-  it('rejected with status and reason → the exact text', () => {
+  it('rejected for the JWT → a server setup problem, the exact text, and NO reset offer', () => {
     expect(pushTestMessage(resp({ sent: 0, thisDevice: dev({ result: 'rejected', statusCode: 403, reason: 'BadJwtToken' }) }))).toEqual({
       tone: 'error', text: 'Apple rejected the notification (403 BadJwtToken). This is a server setup problem. Tell your admin.',
+    })
+    for (const reason of ['ExpiredJwtToken', 'invalid JWT provided']) {
+      const m = pushTestMessage(resp({ sent: 0, thisDevice: dev({ result: 'rejected', service: 'google', statusCode: 403, reason }) }))
+      expect(m.text).toBe(`Google rejected the notification (403 ${reason}). This is a server setup problem. Tell your admin.`)
+      expect(m.canReset).toBeUndefined()
+    }
+  })
+
+  it('any other rejection of THIS device → the reset offer (a registration made for another server key)', () => {
+    expect(pushTestMessage(resp({ sent: 0, thisDevice: dev({ result: 'rejected', statusCode: 400, reason: 'VapidPkHashMismatch' }) }))).toEqual({
+      tone: 'error',
+      text: 'Apple rejected the notification (400 VapidPkHashMismatch). Reset notifications on this device. If the problem stays, tell your admin.',
+      canReset: true,
     })
   })
 
   it('rejected with neither status nor reason → no parentheses', () => {
     expect(pushTestMessage(resp({ thisDevice: dev({ result: 'rejected', service: 'other' }) })).text).toBe(
-      'The push service rejected the notification. This is a server setup problem. Tell your admin.',
+      'The push service rejected the notification. Reset notifications on this device. If the problem stays, tell your admin.',
     )
   })
 
   it('rejected with only a status or only a reason', () => {
     expect(pushTestMessage(resp({ thisDevice: dev({ result: 'rejected', service: 'google', statusCode: 400 }) })).text).toBe(
-      'Google rejected the notification (400). This is a server setup problem. Tell your admin.',
+      'Google rejected the notification (400). Reset notifications on this device. If the problem stays, tell your admin.',
     )
     expect(pushTestMessage(resp({ thisDevice: dev({ result: 'rejected', service: 'microsoft', reason: 'x' }) })).text).toBe(
-      'Microsoft rejected the notification (x). This is a server setup problem. Tell your admin.',
+      'Microsoft rejected the notification (x). Reset notifications on this device. If the problem stays, tell your admin.',
     )
   })
 
@@ -195,6 +221,12 @@ describe('pushTestMessage', () => {
     expect(pushTestMessage(resp({
       devices: 1, sent: 0, failures: [{ service: 'apple', result: 'rejected', statusCode: 403, reason: 'BadJwtToken' }],
     })).text).toBe('Apple rejected the notification (403 BadJwtToken). This is a server setup problem. Tell your admin.')
+  })
+
+  it('no thisDevice: a rejection of ANOTHER device never offers a reset of this one', () => {
+    expect(pushTestMessage(resp({
+      devices: 1, sent: 0, failures: [{ service: 'google', result: 'rejected', statusCode: 403, reason: null }],
+    }))).toEqual({ tone: 'error', text: 'Google rejected the notification (403). Tell your admin.' })
   })
 
   it('no thisDevice: devices but neither sent nor failures', () => {

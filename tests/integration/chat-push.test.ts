@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { prisma } from '@/lib/db'
 import { resetDb, makeUser } from '../factories'
-import { saveSubscription, deleteSubscription, sendPush } from '@/lib/push'
+import { saveSubscription, deleteSubscription, sendPush, attemptPush } from '@/lib/push'
 import { _resetFailureLogForTests } from '@/lib/push-failure-log'
 
 const SUB = { endpoint: 'https://push.example/ep1', keys: { p256dh: 'k1', auth: 'a1' } }
@@ -89,6 +89,48 @@ describe('web push', () => {
     } finally {
       err.mockRestore()
     }
+  })
+
+  it('sends to every device at the same time: a silent push service does not hold up the others', async () => {
+    const u = await makeUser()
+    for (const s of [APPLE, GOOGLE, MOZ]) await saveSubscription(u.id, s)
+    let release!: () => void
+    const gate = new Promise<void>((r) => { release = r })
+    let started = 0
+    // Every send waits until ALL three have started. One-by-one sends would wait
+    // forever on the first device (the test would time out).
+    const sender = vi.fn(async () => {
+      if (++started === 3) release()
+      await gate
+    })
+    const outcomes = await sendPush(u.id, { title: 't', body: 'b', url: '/' }, sender)
+    expect(sender).toHaveBeenCalledTimes(3)
+    expect(outcomes.map((o) => o.result)).toEqual(['sent', 'sent', 'sent'])
+  })
+
+  it('a varying free-text reason is ONE kind in the log; a reason token is its own kind', async () => {
+    const u = await makeUser()
+    await saveSubscription(u.id, GOOGLE)
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      let n = 0
+      const sender = vi.fn(async () => {
+        throw Object.assign(new Error('unavailable'), { statusCode: 503, body: `<html>Service Unavailable. Request id ${++n}</html>` })
+      })
+      for (let i = 0; i < 3; i++) await sendPush(u.id, { title: 't', body: 'b', url: '/' }, sender)
+      expect(sender).toHaveBeenCalledTimes(3)
+      expect(err.mock.calls.filter((c) => String(c[0]).includes('service=google'))).toHaveLength(1)
+    } finally {
+      err.mockRestore()
+    }
+  })
+
+  it('attemptPush and sendPush agree on a user without a device: an empty list, not null', async () => {
+    const u = await makeUser()
+    const sender = vi.fn(async () => {})
+    expect(await attemptPush(u.id, { title: 't', body: 'b', url: '/' }, sender)).toEqual([])
+    expect(await sendPush(u.id, { title: 't', body: 'b', url: '/' }, sender)).toEqual([])
+    expect(sender).not.toHaveBeenCalled()
   })
 
   // The integration run carries no VAPID_* (vitest does not load .env); a shell that

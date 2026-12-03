@@ -6,8 +6,8 @@ export type PushService = 'apple' | 'google' | 'mozilla' | 'microsoft' | 'other'
 
 // sent: the push service accepted the push. gone: 404/410 — the endpoint is dead
 // (the row is pruned). rejected: any other 4xx — OUR request is wrong (the
-// 2026 BadJwtToken outage was this class). unavailable: 429, 5xx, or no HTTP
-// answer at all (DNS, TLS, the request timeout).
+// 2026 BadJwtToken outage was this class). unavailable: 408, 429, 5xx, or no
+// HTTP answer at all (DNS, TLS, the request timeout).
 export type PushResult = 'sent' | 'gone' | 'rejected' | 'unavailable'
 export type PushOutcome = { endpoint: string; service: PushService; result: PushResult; statusCode: number | null; reason: string | null }
 export type PushFailure = Omit<PushOutcome, 'endpoint'>
@@ -35,11 +35,18 @@ export function pushService(endpoint: string): PushService {
 }
 
 // A push service's error body is remote text (JSON from Apple and Mozilla, HTML
-// or plain text from Google). Keep one short plain token of it — it reaches the
-// log and the wizard.
+// or plain text from Google). Keep one short plain piece of it — it reaches the
+// log and the wizard. Every word that holds a slash is dropped first: a URL in an
+// error text can be a push endpoint, and an endpoint is a capability URL.
 function clean(text: string | null): string | null {
   if (!text) return null
-  const s = text.replace(/<[^>]*>/g, ' ').replace(/[^A-Za-z0-9 _.:,'()/-]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80)
+  const s = text
+    .replace(/<[^>]*>/g, ' ')
+    .replace(/\S*\/\S*/g, ' ')
+    .replace(/[^A-Za-z0-9 _.:,'()-]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 80)
   return s || null
 }
 
@@ -67,7 +74,7 @@ export function classifyPushError(e: unknown): { result: Exclude<PushResult, 'se
   }
   const reason = reasonOf(err.body)
   if (statusCode === 404 || statusCode === 410) return { result: 'gone', statusCode, reason }
-  if (statusCode === 429 || statusCode >= 500) return { result: 'unavailable', statusCode, reason }
+  if (statusCode === 408 || statusCode === 429 || statusCode >= 500) return { result: 'unavailable', statusCode, reason }
   return { result: 'rejected', statusCode, reason }
 }
 
@@ -103,9 +110,28 @@ function detail(f: { statusCode: number | null; reason: string | null }): string
   return parts.length ? ` (${parts.join(' ')})` : ''
 }
 
-function failureMessage(f: { result: PushResult | 'not_registered'; service: PushService; statusCode: number | null; reason: string | null }): PushTestMessage {
+// A rejection that names the JWT (Apple's measured `403 BadJwtToken`) is about
+// the SERVER's identity: no device can cure it. Another rejection can come from a
+// registration that was made for a different server key: a registration is bound
+// to one VAPID public key, and a push service rejects a push signed with another
+// (RFC 8292 §4). A new registration cures that, so the device's own result
+// offers the manual reset. Which status and reason each push service sends for
+// it is not measured here, so the rule is "every rejection that does not name
+// the JWT".
+const SENDER_FAULT = /jwt/i
+
+// `own`: the failure belongs to THIS device (the wizard posted its endpoint).
+function failureMessage(
+  f: { result: PushResult | 'not_registered'; service: PushService; statusCode: number | null; reason: string | null },
+  own: boolean,
+): PushTestMessage {
   const who = SERVICE_LABEL[f.service]
-  if (f.result === 'rejected') return { tone: 'error', text: `${who} rejected the notification${detail(f)}. This is a server setup problem. Tell your admin.` }
+  if (f.result === 'rejected') {
+    const head = `${who} rejected the notification${detail(f)}.`
+    if (SENDER_FAULT.test(f.reason ?? '')) return { tone: 'error', text: `${head} This is a server setup problem. Tell your admin.` }
+    if (!own) return { tone: 'error', text: `${head} Tell your admin.` }
+    return { tone: 'error', text: `${head} Reset notifications on this device. If the problem stays, tell your admin.`, canReset: true }
+  }
   if (f.result === 'gone' || f.result === 'not_registered') return { tone: 'error', text: EXPIRED }
   return { tone: 'warn', text: `${who} did not accept the notification${detail(f)}. Try again in a minute.` }
 }
@@ -117,12 +143,12 @@ export function pushTestMessage(r: PushTestResponse): PushTestMessage {
   const d = r.thisDevice
   if (d) {
     if (d.result === 'sent') return { tone: 'ok', text: 'Sent to this device. It arrives in a few seconds.', hint: ARRIVAL_HINT, canReset: true }
-    return failureMessage(d)
+    return failureMessage(d, true)
   }
   // The page could not read this device's subscription: report the account result.
   if (r.devices === 0) return { tone: 'warn', text: 'No device is registered for your account. Enable notifications on this device first.' }
   if (r.sent > 0) return { tone: 'ok', text: `Sent to ${r.sent} of your ${r.devices} registered ${r.devices === 1 ? 'device' : 'devices'}.`, hint: ARRIVAL_HINT }
-  return r.failures[0] ? failureMessage(r.failures[0]) : { tone: 'error', text: 'The test was not sent. Try again.' }
+  return r.failures[0] ? failureMessage(r.failures[0], false) : { tone: 'error', text: 'The test was not sent. Try again.' }
 }
 
 export type PushTestDeps = {
@@ -134,7 +160,9 @@ export type PushTestDeps = {
 
 // One press of "Send test notification": test; repair a registration the server
 // does not know (not_registered) or that the push service reports dead (gone);
-// test again. At most one reset per press.
+// test again. At most one reset per press. A request that failed (null — offline,
+// or the server answered 503 because it could not attempt the push) repairs
+// nothing.
 export async function pushTestWithRepair(deps: PushTestDeps): Promise<PushTestResponse | null> {
   let res = await deps.test(await deps.endpoint())
   let didReset = false

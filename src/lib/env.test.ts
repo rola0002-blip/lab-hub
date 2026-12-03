@@ -45,5 +45,8 @@ describe('parseEnv', () => {
     expect(parseEnv({ ...base, VAPID_SUBJECT: 'https://lab.example.org' }).VAPID_SUBJECT).toBe('https://lab.example.org')
     expect(() => parseEnv({ ...base, VAPID_SUBJECT: 'ops@lab.example.org' })).toThrow(/VAPID_SUBJECT/)
     expect(() => parseEnv({ ...base, VAPID_SUBJECT: 'http://lab.example.org' })).toThrow(/VAPID_SUBJECT/)
+    // A URI scheme is case-insensitive: an upper-case one must not stop the app from starting.
+    expect(parseEnv({ ...base, VAPID_SUBJECT: 'MAILTO:ops@lab.example.org' }).VAPID_SUBJECT).toBe('MAILTO:ops@lab.example.org')
+    expect(() => parseEnv({ ...base, VAPID_SUBJECT: 'https://user:pw@lab.example.org' })).toThrow(/VAPID_SUBJECT/)
   })
 })

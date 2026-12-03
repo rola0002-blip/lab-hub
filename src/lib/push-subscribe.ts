@@ -34,7 +34,8 @@ export async function subscribeToPush(): Promise<boolean> {
     if (res.ok && typeof window !== 'undefined' && j.endpoint) window.localStorage.setItem(PUSH_ENDPOINT_KEY, j.endpoint)
     // The server refused or failed the POST: this device is NOT registered. This
     // returned `true` before, so the wizard showed "enabled" for a device the
-    // server never stored.
+    // server never stored. Log the status only — never the endpoint.
+    if (!res.ok) console.warn('Push subscription was not stored: HTTP', res.status)
     return res.ok
   } catch (e) {
     console.warn('Push opt-in failed:', e)
@@ -96,14 +97,20 @@ export async function currentPushEndpoint(): Promise<string | null> {
 // cure once the push service answers 404/410 for the old endpoint, or when the old
 // subscription was minted for another server key. The old server row is deleted
 // best-effort (a `gone` push already pruned it).
+// The PUSH_ENDPOINT_KEY marker is deliberately KEPT: it is the proof of opt-in. If
+// the new subscription cannot be made or stored, the marker no longer equals the
+// live endpoint, so the next launch heals this device (healPlan: resubscribe when
+// no subscription is left, repost when the POST failed). subscribeToPush replaces
+// the marker when the server stores the new endpoint.
 export async function resetPushSubscription(): Promise<boolean> {
   try {
     const reg = await navigator.serviceWorker.getRegistration()
     const sub = await reg?.pushManager.getSubscription()
     if (sub) {
       const old = sub.toJSON().endpoint
-      await sub.unsubscribe()
-      window.localStorage.removeItem(PUSH_ENDPOINT_KEY)
+      // false: the browser kept the subscription. subscribe() would then return
+      // the SAME endpoint, so this would report a reset that changed nothing.
+      if (!(await sub.unsubscribe())) return false
       if (old) {
         await fetch('/api/push/subscription', {
           method: 'DELETE', headers: { 'Content-Type': 'application/json' },

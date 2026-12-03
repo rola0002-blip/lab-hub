@@ -76,6 +76,20 @@ describe('sw.js push handler', () => {
     expect(w.showNotification).toHaveBeenCalledWith(...FALLBACK)
   })
 
+  it('fields of the wrong type fall back one by one; a JSON null and an array show the fallback', async () => {
+    const w = loadWorker()
+    await dispatch(w.listeners.push, pushOf({ title: 5, body: {}, url: 7, tag: 5 }))
+    expect(w.showNotification).toHaveBeenLastCalledWith(...FALLBACK)
+    await dispatch(w.listeners.push, pushOf(null))
+    expect(w.showNotification).toHaveBeenLastCalledWith(...FALLBACK)
+    await dispatch(w.listeners.push, pushOf(['a', 'b']))
+    expect(w.showNotification).toHaveBeenLastCalledWith(...FALLBACK)
+    expect(w.showNotification).toHaveBeenCalledTimes(3)
+    for (const call of w.showNotification.mock.calls) {
+      expect(Object.keys(call[1] as Record<string, unknown>).sort()).toEqual(['body', 'data'])
+    }
+  })
+
   it('an empty tag sets neither tag nor renotify (renotify needs a non-empty tag)', async () => {
     const w = loadWorker()
     await dispatch(w.listeners.push, pushOf({ title: 'LabHub', body: 'b', url: '/', tag: '' }))

@@ -1,15 +1,19 @@
 'use client'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { BellPlus, Check, RotateCcw, Send } from 'lucide-react'
 import { Modal } from './ui/modal'
 import { useNotificationStatus } from './hooks/use-notification-state'
 import { subscribeToPush, currentPushEndpoint, resetPushSubscription } from '@/lib/push-subscribe'
 import { pushTestMessage, pushTestWithRepair, type PushTestMessage, type PushTestResponse } from '@/lib/push-report'
 
-const TEST_FAILED: PushTestMessage = { tone: 'error', text: 'The test was not sent. Check your connection and try again.' }
+const TEST_FAILED: PushTestMessage = { tone: 'error', text: 'The test was not sent. Check your connection and try again. If the problem stays, tell your admin.' }
+// A failed manual reset can leave this device with no registration. A test at
+// that point would report the account's OTHER devices, so the wizard stops here.
+const RESET_FAILED: PushTestMessage = { tone: 'error', text: 'LabHub could not reset notifications on this device. Enable notifications again. If the problem stays, close LabHub and open it again.' }
 
 // The server never claims success for a rejected push: it answers what each push
-// service said (src/lib/push-report.ts). null = the request itself failed.
+// service said (src/lib/push-report.ts). null = the request failed: this device is
+// offline, or the server answered an error (503: it could not attempt the push).
 async function postTest(endpoint: string | null): Promise<PushTestResponse | null> {
   try {
     const r = await fetch('/api/push/test', {
@@ -32,8 +36,11 @@ async function postTest(endpoint: string | null): Promise<PushTestResponse | nul
 export function NotificationWizard({ open, onClose }: { open: boolean; onClose: () => void }) {
   const { status, refresh } = useNotificationStatus()
   const [busy, setBusy] = useState(false)
+  const [testing, setTesting] = useState(false)
   const [testResult, setTestResult] = useState<PushTestMessage | null>(null)
   const [didReset, setDidReset] = useState(false)
+  const resultRef = useRef<HTMLParagraphElement>(null)
+  const focusResult = useRef(false)
   const [error, setError] = useState(false)
   // Task 9 browser-popups step: Notification.permission is read-only, so the
   // grant from requestPermission() would never re-render — mirror it in state.
@@ -51,6 +58,15 @@ export function NotificationWizard({ open, onClose }: { open: boolean; onClose: 
     setError(false)
     setPopupPerm(typeof Notification !== 'undefined' ? Notification.permission : 'unsupported')
   }, [open])
+
+  // The reset button unmounts while it holds the focus (its press clears the
+  // result line that carries it). Hand the focus to the new result line, or a
+  // keyboard user is left on <body>.
+  useEffect(() => {
+    if (!testResult || !focusResult.current) return
+    focusResult.current = false
+    resultRef.current?.focus()
+  }, [testResult])
 
   if (!open) return null
 
@@ -93,14 +109,21 @@ export function NotificationWizard({ open, onClose }: { open: boolean; onClose: 
   // service really answered. forceReset is the "Still nothing?" escape hatch.
   async function sendTest(forceReset = false) {
     setBusy(true)
+    setTesting(true)
     setTestResult(null)
     try {
-      if (forceReset) await resetPushSubscription()
+      if (forceReset && !(await resetPushSubscription())) {
+        setTestResult(RESET_FAILED)
+        return
+      }
       const res = await pushTestWithRepair({
         endpoint: currentPushEndpoint, test: postTest, resubscribe: subscribeToPush, reset: resetPushSubscription,
       })
       setTestResult(res ? pushTestMessage(res) : TEST_FAILED)
+    } catch {
+      setTestResult(TEST_FAILED) // every step swallows its own errors: this is the backstop
     } finally {
+      setTesting(false)
       setBusy(false)
       refresh()
     }
@@ -179,14 +202,17 @@ export function NotificationWizard({ open, onClose }: { open: boolean; onClose: 
             </button>
           </div>
         )}
+        {/* A test takes up to 10 s for each push service that does not answer. */}
+        {testing && <p className="mt-2 text-xs text-subtle">Sending the test…</p>}
         {testResult && (
-          <p className={`mt-2 text-xs ${testResult.tone === 'ok' ? 'text-muted' : testResult.tone === 'warn' ? 'text-default' : 'text-[var(--text-danger)]'}`}>
+          <p ref={resultRef} tabIndex={-1}
+            className={`mt-2 rounded text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring-focus)] ${testResult.tone === 'ok' ? 'text-muted' : testResult.tone === 'warn' ? 'text-default' : 'text-[var(--text-danger)]'}`}>
             {testResult.text}
           </p>
         )}
         {testResult?.hint && <p className="mt-1 text-xs text-subtle">{testResult.hint}</p>}
         {testResult?.canReset && !didReset && (
-          <button type="button" onClick={() => { setDidReset(true); void sendTest(true) }} disabled={busy}
+          <button type="button" onClick={() => { setDidReset(true); focusResult.current = true; void sendTest(true) }} disabled={busy}
             className="mt-2 flex min-h-8 items-center gap-1.5 rounded px-1 text-xs font-medium text-[var(--text-accent)] hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring-focus)] disabled:opacity-50">
             <RotateCcw size={14} aria-hidden /> Still nothing? Reset notifications on this device
           </button>

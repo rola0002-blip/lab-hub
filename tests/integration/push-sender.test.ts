@@ -66,4 +66,35 @@ describe('the production push sender', () => {
     expect(wp.sendNotification).toHaveBeenCalledTimes(2)
     warn.mockRestore()
   })
+
+  it('a malformed VAPID key: the push cannot be attempted — attemptPush answers null, sendPush [], one log line', async () => {
+    mockEnv.env.APP_URL = 'http://localhost:3000'
+    mockEnv.env.VAPID_SUBJECT = undefined
+    // web-push validates the keys here and throws on a malformed one.
+    wp.setVapidDetails.mockImplementation(() => { throw new Error('Vapid public key should be 65 bytes long when decoded.') })
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const { attemptPush, sendPush, saveSubscription } = await import('@/lib/push')
+      const { _resetFailureLogForTests } = await import('@/lib/push-failure-log')
+      _resetFailureLogForTests() // the log state lives on globalThis and survives resetModules
+      const u = await makeUser()
+      await saveSubscription(u.id, SUB)
+      // null — a server fault. [] would read as "this user has no device", and the
+      // wizard would then reset a registration that is good.
+      expect(await attemptPush(u.id, { title: 't', body: 'b', url: '/' })).toBeNull()
+      expect(await sendPush(u.id, { title: 't', body: 'b', url: '/' })).toEqual([])
+      expect(await sendPush(u.id, { title: 't', body: 'b', url: '/' })).toEqual([])
+      expect(wp.sendNotification).not.toHaveBeenCalled()
+      expect(await prisma.pushSubscription.count()).toBe(1) // nothing is pruned
+      // Every send retries the setup, but the log and the subject warning stay at one line each.
+      expect(wp.setVapidDetails).toHaveBeenCalledTimes(3)
+      expect(err.mock.calls.filter((c) => String(c[0]).includes('could not be attempted'))).toHaveLength(1)
+      expect(warn.mock.calls.filter((c) => String(c[0]).includes('BadJwtToken'))).toHaveLength(1)
+    } finally {
+      err.mockRestore()
+      warn.mockRestore()
+      wp.setVapidDetails.mockReset()
+    }
+  })
 })

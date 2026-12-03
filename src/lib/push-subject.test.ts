@@ -57,6 +57,21 @@ describe('resolveVapidSubject', () => {
     }
     expect(resolveVapidSubject({ VAPID_SUBJECT: 'admin@x.org', APP_URL: 'http://localhost:3000' })).toEqual(FALLBACK)
   })
+
+  it('an upper-case scheme is valid and is sent in lower case (only the scheme changes)', () => {
+    expect(resolveVapidSubject({ VAPID_SUBJECT: 'MAILTO:Ops@Lab.Example.org', APP_URL: 'http://localhost:3000' })).toEqual({
+      subject: 'mailto:Ops@Lab.Example.org', source: 'VAPID_SUBJECT', appleSafe: true,
+    })
+    expect(resolveVapidSubject({ VAPID_SUBJECT: 'HTTPS://Contact.Example.org/Push', APP_URL: 'http://localhost:3000' })).toEqual({
+      subject: 'https://Contact.Example.org/Push', source: 'VAPID_SUBJECT', appleSafe: true,
+    })
+  })
+
+  it('an https subject with credentials is ignored: the subject is readable by every push service', () => {
+    expect(resolveVapidSubject({ VAPID_SUBJECT: 'https://user:pw@contact.example.org', APP_URL: 'https://labhub.example.org' })).toEqual({
+      subject: 'https://labhub.example.org', source: 'APP_URL', appleSafe: true,
+    })
+  })
 })
 
 describe('isPublicHost', () => {
@@ -74,7 +89,10 @@ describe('isPublicHost', () => {
 
 describe('isValidVapidSubject', () => {
   it('accepts a mailto: address and an https: URL', () => {
-    for (const s of ['mailto:ops@lab.example.org', 'mailto:admin@labhub.local', 'https://example.org', 'https://example.org:8443/x']) {
+    for (const s of [
+      'mailto:ops@lab.example.org', 'mailto:admin@labhub.local', 'https://example.org', 'https://example.org:8443/x',
+      'MAILTO:ops@lab.example.org', 'Mailto:ops@lab.example.org', 'HTTPS://example.org',
+    ]) {
       expect(isValidVapidSubject(s), s).toBe(true)
     }
   })
@@ -83,6 +101,7 @@ describe('isValidVapidSubject', () => {
     for (const s of [
       '', 'admin@x.org', 'http://x.org', 'mailto: a@b.org', 'mailto:<a@b.org>', 'mailto:a@b.org?subject=x',
       'mailto:ab.org', 'mailto:a@b@c.org', 'https://x.org ', 'not a url', 'ftp://x.org',
+      'https://user:pw@x.org', 'https://user@x.org/p', 'MAILTO:ab.org',
     ]) expect(isValidVapidSubject(s), s).toBe(false)
   })
 })

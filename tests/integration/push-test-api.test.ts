@@ -5,11 +5,11 @@ vi.mock('@/lib/session', () => ({
   getSessionUser: vi.fn(async () => ({ id: 'u-test', name: 'U', email: 'u@t.local', role: 'member' as const })),
 }))
 vi.mock('@/lib/push', () => ({
-  sendPush: vi.fn(async () => []),
+  attemptPush: vi.fn(async () => []),
   pushEnabled: vi.fn(() => true),
 }))
 
-import { sendPush, pushEnabled } from '@/lib/push'
+import { attemptPush, pushEnabled } from '@/lib/push'
 import { POST } from '@/app/api/push/test/route'
 
 const EP = 'https://web.push.apple.com/this-device-token'
@@ -23,13 +23,13 @@ describe('POST /api/push/test', () => {
   beforeEach(() => {
     vi.mocked(getSessionUser).mockReset()
     vi.mocked(getSessionUser).mockResolvedValue({ id: 'u-test', name: 'U', email: 'u@t.local', role: 'member' })
-    vi.mocked(sendPush).mockReset()
-    vi.mocked(sendPush).mockResolvedValue([])
+    vi.mocked(attemptPush).mockReset()
+    vi.mocked(attemptPush).mockResolvedValue([])
     vi.mocked(pushEnabled).mockReturnValue(true)
   })
 
   it('pushes to the caller only and reports what the push service answered for this device', async () => {
-    vi.mocked(sendPush).mockResolvedValueOnce([
+    vi.mocked(attemptPush).mockResolvedValueOnce([
       { endpoint: EP, service: 'apple', result: 'rejected', statusCode: 403, reason: 'BadJwtToken' },
       { endpoint: 'https://fcm.googleapis.com/fcm/send/other', service: 'google', result: 'sent', statusCode: null, reason: null },
     ])
@@ -42,8 +42,8 @@ describe('POST /api/push/test', () => {
       failures: [{ service: 'apple', result: 'rejected', statusCode: 403, reason: 'BadJwtToken' }],
     })
     expect(JSON.stringify(j)).not.toContain('this-device-token') // no endpoint leaves the server
-    expect(sendPush).toHaveBeenCalledTimes(1)
-    expect(sendPush).toHaveBeenCalledWith('u-test', expect.objectContaining({ tag: 'test' }))
+    expect(attemptPush).toHaveBeenCalledTimes(1)
+    expect(attemptPush).toHaveBeenCalledWith('u-test', expect.objectContaining({ tag: 'test' }))
   })
 
   it('an endpoint the server has no row for is not_registered', async () => {
@@ -64,10 +64,18 @@ describe('POST /api/push/test', () => {
     expect(await (await post({ endpoint: EP })).json()).toMatchObject({ ok: true, enabled: false, devices: 0, sent: 0 })
   })
 
+  it('answers 503 when the server could not ATTEMPT the push — never "not registered"', async () => {
+    // attemptPush null: a malformed VAPID key, or the device list could not be read.
+    vi.mocked(attemptPush).mockResolvedValueOnce(null)
+    const res = await post({ endpoint: EP })
+    expect(res.status).toBe(503)
+    expect(await res.json()).toEqual({ error: 'push_unavailable' })
+  })
+
   it('rejects anonymous callers', async () => {
     vi.mocked(getSessionUser).mockResolvedValueOnce(null)
     const res = await post({ endpoint: EP })
     expect(res.status).toBe(401)
-    expect(sendPush).not.toHaveBeenCalled()
+    expect(attemptPush).not.toHaveBeenCalled()
   })
 })
