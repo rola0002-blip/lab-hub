@@ -711,8 +711,17 @@ test('bell rows pop out once; the paired bot DM stays silent', async ({ page, br
 // newest 20. Opening the tray must read every row up to the newest loaded one —
 // the old ids-of-the-20 POST left older unread rows behind, and they re-badged
 // the bell on every refresh.
-const isBellLoad = (r: { url(): string; request(): { method(): string } }) =>
-  new URL(r.url()).pathname === '/api/notifications' && r.request().method() === 'GET'
+// The unread count that a FRESH page load gets from the server. Asked directly
+// after the reload. A page.waitForResponse registered BEFORE page.reload() can
+// resolve with a bell load of the OLD document (a second `read` event re-runs the
+// bell's load()); the reload then discards that response body and .json() throws
+// "No resource with given identifier found" — seen in the full-suite run of wave 23.
+async function unreadAfterReload(page: import('@playwright/test').Page): Promise<number> {
+  await page.reload()
+  await waitForHydration(page)
+  return page.evaluate(() =>
+    fetch('/api/notifications').then((r) => r.json()).then((d: { unread: number }) => d.unread))
+}
 
 test('opening the tray reads rows older than the 20 it shows; a reload keeps the badge clear', async ({ page }) => {
   const me = await db.user.findFirstOrThrow({ where: { email: ADMIN.email } })
@@ -740,10 +749,7 @@ test('opening the tray reads rows older than the 20 it shows; a reload keeps the
   await expect(bell.getByText('5', { exact: true })).toHaveCount(0)
   await expect.poll(() => db.notification.count({ where: { userId: me.id, readAt: null } })).toBe(0)
 
-  const reloaded = page.waitForResponse(isBellLoad)
-  await page.reload()
-  await waitForHydration(page)
-  expect(((await (await reloaded).json()) as { unread: number }).unread).toBe(0)
+  expect(await unreadAfterReload(page)).toBe(0)
   await expect(bell.getByText('5', { exact: true })).toHaveCount(0)
 })
 
@@ -784,10 +790,7 @@ test('reading a DM in chat clears its bell without opening the tray', async ({ p
   await expect(bell.getByText('1', { exact: true })).toHaveCount(0, { timeout: 15_000 })
   await expect.poll(() => db.notification.count({ where: { userId: me.id, readAt: null } })).toBe(0)
 
-  const reloaded = page.waitForResponse(isBellLoad)
-  await page.reload()
-  await waitForHydration(page)
-  expect(((await (await reloaded).json()) as { unread: number }).unread).toBe(0)
+  expect(await unreadAfterReload(page)).toBe(0)
   await expect(bell.getByText('1', { exact: true })).toHaveCount(0)
 
   await bobCtx.close()
