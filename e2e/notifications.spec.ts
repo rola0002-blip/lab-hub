@@ -143,7 +143,9 @@ test('a device with push on can reopen the wizard; the test reports what the pus
   )
   await expect(rejected).toBeVisible()
   // The pressed button is disabled during the test and loses the focus: the
-  // result line takes it (a keyboard user is never left on <body>).
+  // result line takes it (a keyboard user is never left on <body>). Measured in
+  // Chromium: the focus is on <body> already when the page sends the test
+  // request, so this does not depend on how fast the mocked answer comes.
   await expect(rejected).toBeFocused()
   // The result line is the last element of the dialog and is not in the tab
   // order either: Tab from it wraps to the first control.
@@ -775,8 +777,10 @@ test('opening the tray reads rows older than the 20 it shows; a reload keeps the
 // the bell then waits for its 30 s poll. Measured in wave 23 — with /api/events
 // held for 8 s, the server read the bell row after 1 s and the badge stayed at "1"
 // until the poll. So a test that makes the server emit an event for a page it has
-// just loaded waits for the stream first. (`open` comes one query before the
-// server-side subscribe; the steps that follow are far slower than that.)
+// just loaded waits for the stream first. This narrows the window; it does not
+// close it: `open` can come one query before the server-side subscribe. On a page
+// with no useEvents consumer the wait never resolves (the test then fails at its
+// timeout; it never passes wrongly).
 async function waitForEventStream(page: import('@playwright/test').Page) {
   await page.waitForFunction(() =>
     (globalThis as unknown as { __labhubEventRegistry?: { es: EventSource } }).__labhubEventRegistry?.es.readyState === 1)

@@ -60,11 +60,13 @@ export function NotificationWizard({ open, onClose }: { open: boolean; onClose: 
     setPopupPerm(typeof Notification !== 'undefined' ? Notification.permission : 'unsupported')
   }, [open])
 
-  // A pressed button cannot keep the focus through a test: the test button is
-  // disabled while the test runs (a browser moves the focus off a disabled
-  // control), and the reset button is gone after its one use. When the result
-  // arrives and the focus is on nothing, hand it to the result line — never
-  // leave a keyboard user on <body>. A user who moved the focus elsewhere keeps it.
+  // A pressed button can lose the focus during a test. The reset button unmounts
+  // as it is pressed. The test button is disabled while the test runs: in
+  // Chromium the focus is then on <body> (measured: already when the page sends
+  // the test request). So when the result arrives and the focus is on nothing,
+  // hand it to the result line — never leave a keyboard user on <body>. When the
+  // focus is anywhere else (a browser that keeps it on the disabled button, or
+  // an element the user moved to), it stays there.
   useEffect(() => {
     if (!testResult || !focusResult.current) return
     focusResult.current = false
