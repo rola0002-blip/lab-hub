@@ -28,10 +28,14 @@ test('bell tray offers notification setup; wizard opens and closes', async ({ pa
   await expect(page.getByRole('dialog', { name: 'Get notified' })).not.toBeVisible()
 })
 
-test('push test endpoint answers ok for a signed-in member', async ({ page }) => {
+test('push test endpoint reports that push is not configured (e2e has no VAPID keys)', async ({ page }) => {
   await page.goto('/chat')
-  const status = await page.evaluate(() => fetch('/api/push/test', { method: 'POST' }).then((r) => r.status))
+  const { status, body } = await page.evaluate(() =>
+    fetch('/api/push/test', { method: 'POST' }).then(async (r) => ({ status: r.status, body: (await r.json()) as unknown })))
   expect(status).toBe(200)
+  // playwright.config.ts blanks VAPID_* for the e2e server: push is disabled, so
+  // the server can never call a real push service from a spec.
+  expect(body).toEqual({ ok: true, enabled: false, devices: 0, sent: 0, thisDevice: null, failures: [] })
 })
 
 test('setup row stays visible without scrolling when the list overflows', async ({ page }) => {
@@ -52,6 +56,219 @@ test('setup row stays visible without scrolling when the list overflows', async 
   expect(box!.y + box!.height).toBeLessThanOrEqual(500)
   // The list really is populated AND scrolls in its own region — not an empty-tray fluke.
   await expect(page.getByText('overflow row 11')).toBeVisible()
+})
+
+// Wave 23: the wizard's test reports what the push service answered and repairs
+// a dead registration. Every push endpoint below is intercepted by page.route —
+// and push is disabled for the e2e server (playwright.config.ts) — so no spec
+// can reach a real push service.
+const W23_EP = 'https://fcm.googleapis.com/fcm/send/e2e-w23'
+
+// A device whose push is ON: granted permission + a service-worker registration
+// that holds a subscription. Headless Chromium has no push service, so the
+// registration is a fake; window.__push records what the page did to it.
+async function fakeSubscribedDevice(page: import('@playwright/test').Page) {
+  await page.addInitScript((ep) => {
+    class FakeNotification {
+      static permission = 'granted'
+      static requestPermission() { return Promise.resolve('granted') }
+      onclick: (() => void) | null = null
+      close() {}
+    }
+    const w = window as unknown as { Notification: unknown; __push: { subscribed: boolean; endpoint: string; unsubscribes: number; subscribes: number } }
+    w.Notification = FakeNotification
+    const state = { subscribed: true, endpoint: ep, unsubscribes: 0, subscribes: 0 }
+    w.__push = state
+    const sub = () => ({
+      toJSON: () => ({ endpoint: state.endpoint, keys: { p256dh: 'k', auth: 'a' } }),
+      unsubscribe: () => { state.subscribed = false; state.unsubscribes++; return Promise.resolve(true) },
+    })
+    const reg = {
+      showNotification: () => Promise.resolve(),
+      pushManager: {
+        getSubscription: () => Promise.resolve(state.subscribed ? sub() : null),
+        subscribe: () => {
+          state.subscribed = true
+          state.subscribes++
+          state.endpoint = `${ep}-renewed-${state.subscribes}`
+          return Promise.resolve(sub())
+        },
+      },
+    }
+    // The launch heal compares this marker with the live endpoint: equal ⇒ no call.
+    localStorage.setItem('labhub.push-endpoint', ep)
+    Object.defineProperty(navigator, 'serviceWorker', {
+      value: { ready: Promise.resolve(reg), register: () => Promise.resolve(reg), getRegistration: () => Promise.resolve(reg) },
+      configurable: true,
+    })
+  }, W23_EP)
+}
+
+test('a device with push on can reopen the wizard; the test reports what the push service answered', async ({ page }) => {
+  const calls: (string | null)[] = []
+  // Installed BEFORE the navigation: a route added mid-page severs SSE (v0.27.1).
+  await page.route('**/api/push/test', async (route) => {
+    calls.push((route.request().postDataJSON() as { endpoint?: string } | null)?.endpoint ?? null)
+    await route.fulfill({
+      json: {
+        ok: true, enabled: true, devices: 1, sent: 0,
+        thisDevice: { result: 'rejected', service: 'apple', statusCode: 403, reason: 'BadJwtToken' },
+        failures: [{ service: 'apple', result: 'rejected', statusCode: 403, reason: 'BadJwtToken' }],
+      },
+    })
+  })
+  await fakeSubscribedDevice(page)
+  await page.goto('/chat')
+  await waitForHydration(page)
+
+  await page.getByRole('button', { name: 'Notifications', exact: true }).click()
+  const row = page.getByRole('button', { name: /Send a test notification/ })
+  await expect(row).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Set up notifications' })).toHaveCount(0)
+  await row.click()
+
+  const dialog = page.getByRole('dialog', { name: 'Get notified' })
+  await expect(dialog.getByText('Push is enabled on this device.')).toBeVisible()
+  const testButton = dialog.getByRole('button', { name: 'Send test notification' })
+  // The dialog opens with the focus on its heading, which is not in the tab
+  // order. Shift+Tab from there wraps to the last control: the focus never
+  // leaves the dialog (use-focus-trap, shared by every modal).
+  await expect(dialog.getByRole('heading', { name: 'Get notified' })).toBeFocused()
+  await page.keyboard.press('Shift+Tab')
+  await expect(testButton).toBeFocused()
+  await testButton.click()
+  const rejected = dialog.getByText(
+    'Apple rejected the notification (403 BadJwtToken). This is a server setup problem. Tell your admin.',
+    { exact: true },
+  )
+  await expect(rejected).toBeVisible()
+  // The pressed button is disabled during the test and loses the focus: the
+  // result line takes it (a keyboard user is never left on <body>). Measured in
+  // Chromium: the focus is on <body> already when the page sends the test
+  // request, so this does not depend on how fast the mocked answer comes.
+  await expect(rejected).toBeFocused()
+  // The result line is the last element of the dialog and is not in the tab
+  // order either: Tab from it wraps to the first control.
+  await page.keyboard.press('Tab')
+  await expect(dialog.getByRole('button', { name: 'Close', exact: true })).toBeFocused()
+  await page.keyboard.press('Shift+Tab')
+  await expect(testButton).toBeFocused()
+  await expect(dialog.getByText('Sent!')).toHaveCount(0)
+  expect(calls).toEqual([W23_EP])
+  await expect(dialog.getByRole('button', { name: /Still nothing\?/ })).toHaveCount(0)
+})
+
+test('a dead registration is renewed by one press; a manual reset stays available once', async ({ page }) => {
+  const calls: (string | null)[] = []
+  const posted: string[] = []
+  const deleted: string[] = []
+  // All intercepts BEFORE the navigation (v0.27.1: a mid-page route severs SSE).
+  await page.route('**/api/push/vapid', (route) => route.fulfill({ json: { publicKey: 'AAAA' } }))
+  await page.route('**/api/push/subscription', async (route) => {
+    const req = route.request()
+    const ep = (req.postDataJSON() as { endpoint: string }).endpoint
+    if (req.method() === 'DELETE') {
+      deleted.push(ep)
+      await route.fulfill({ status: 200, json: { ok: true } })
+    } else {
+      posted.push(ep)
+      await route.fulfill({ status: 201, json: { ok: true } })
+    }
+  })
+  await page.route('**/api/push/test', async (route) => {
+    const ep = (route.request().postDataJSON() as { endpoint?: string } | null)?.endpoint ?? null
+    calls.push(ep)
+    await route.fulfill({
+      json: ep === W23_EP
+        ? {
+            ok: true, enabled: true, devices: 1, sent: 0,
+            thisDevice: { result: 'gone', service: 'google', statusCode: 410, reason: null },
+            failures: [{ service: 'google', result: 'gone', statusCode: 410, reason: null }],
+          }
+        : {
+            ok: true, enabled: true, devices: 1, sent: 1,
+            thisDevice: { result: 'sent', service: 'google', statusCode: null, reason: null },
+            failures: [],
+          },
+    })
+  })
+  await fakeSubscribedDevice(page)
+  await page.goto('/chat')
+  await waitForHydration(page)
+
+  await page.getByRole('button', { name: 'Notifications', exact: true }).click()
+  await page.getByRole('button', { name: /Send a test notification/ }).click()
+  const dialog = page.getByRole('dialog', { name: 'Get notified' })
+  await expect(dialog.getByText('Push is enabled on this device.')).toBeVisible()
+  await dialog.getByRole('button', { name: 'Send test notification' }).click()
+
+  const sentLine = dialog.getByText('Sent to this device. It arrives in a few seconds.', { exact: true })
+  await expect(sentLine).toBeVisible()
+  expect(calls).toEqual([W23_EP, W23_EP + '-renewed-1'])
+  expect(posted).toEqual([W23_EP + '-renewed-1'])
+  expect(deleted).toEqual([W23_EP])
+  expect(await page.evaluate(() => (window as unknown as { __push: { unsubscribes: number } }).__push.unsubscribes)).toBe(1)
+
+  const reset = dialog.getByRole('button', { name: 'Still nothing? Reset notifications on this device' })
+  await reset.click()
+  await expect.poll(() => calls.length).toBe(3)
+  expect(calls[2]).toBe(W23_EP + '-renewed-2')
+  expect(await page.evaluate(() => (window as unknown as { __push: { unsubscribes: number } }).__push.unsubscribes)).toBe(2)
+  await expect(sentLine).toBeVisible()
+  // The SECOND result is on screen (it carries canReset again): the reset offer
+  // must not come back. Checked here, not while the request is in flight — the
+  // button is also absent then, whatever the once-only rule does.
+  await expect(dialog.getByRole('button', { name: /Still nothing\?/ })).toHaveCount(0)
+  // The button that held the focus is gone: the focus is on the result line.
+  await expect(sentLine).toBeFocused()
+})
+
+test('a manual reset that fails says so and sends no second test', async ({ page }) => {
+  const calls: (string | null)[] = []
+  const deleted: string[] = []
+  // All intercepts BEFORE the navigation (v0.27.1: a mid-page route severs SSE).
+  // No public key: a new registration cannot be made, so the reset fails.
+  await page.route('**/api/push/vapid', (route) => route.fulfill({ json: { publicKey: '' } }))
+  await page.route('**/api/push/subscription', async (route) => {
+    const req = route.request()
+    if (req.method() === 'DELETE') deleted.push((req.postDataJSON() as { endpoint: string }).endpoint)
+    await route.fulfill({ status: 200, json: { ok: true } })
+  })
+  await page.route('**/api/push/test', async (route) => {
+    calls.push((route.request().postDataJSON() as { endpoint?: string } | null)?.endpoint ?? null)
+    await route.fulfill({
+      json: {
+        ok: true, enabled: true, devices: 1, sent: 1,
+        thisDevice: { result: 'sent', service: 'google', statusCode: null, reason: null },
+        failures: [],
+      },
+    })
+  })
+  await fakeSubscribedDevice(page)
+  await page.goto('/chat')
+  await waitForHydration(page)
+
+  await page.getByRole('button', { name: 'Notifications', exact: true }).click()
+  await page.getByRole('button', { name: /Send a test notification/ }).click()
+  const dialog = page.getByRole('dialog', { name: 'Get notified' })
+  await dialog.getByRole('button', { name: 'Send test notification' }).click()
+  await expect(dialog.getByText('Sent to this device. It arrives in a few seconds.', { exact: true })).toBeVisible()
+
+  await dialog.getByRole('button', { name: 'Still nothing? Reset notifications on this device' }).click()
+  const failed = dialog.getByText(
+    'LabHub could not reset notifications on this device. Enable notifications again. If the problem stays, close LabHub and open it again.',
+    { exact: true },
+  )
+  await expect(failed).toBeVisible()
+  await expect(failed).toBeFocused()
+  // No second test: with no registration on this device it would report the
+  // account's OTHER devices.
+  expect(calls).toEqual([W23_EP])
+  expect(deleted).toEqual([W23_EP])
+  await expect(dialog.getByText(/^Sent to/)).toHaveCount(0)
+  // This device has no registration now, so the wizard offers to enable it again.
+  await expect(dialog.getByRole('button', { name: 'Enable notifications' })).toBeVisible()
+  await expect(dialog.getByRole('button', { name: /Still nothing\?/ })).toHaveCount(0)
 })
 
 // Task 8 (v0.32.0): every qualifying message alerts — the 3 s burst throttle
@@ -513,8 +730,17 @@ test('bell rows pop out once; the paired bot DM stays silent', async ({ page, br
 // newest 20. Opening the tray must read every row up to the newest loaded one —
 // the old ids-of-the-20 POST left older unread rows behind, and they re-badged
 // the bell on every refresh.
-const isBellLoad = (r: { url(): string; request(): { method(): string } }) =>
-  new URL(r.url()).pathname === '/api/notifications' && r.request().method() === 'GET'
+// The unread count that a FRESH page load gets from the server. Asked directly
+// after the reload. A page.waitForResponse registered BEFORE page.reload() can
+// resolve with a bell load of the OLD document (a second `read` event re-runs the
+// bell's load()); the reload then discards that response body and .json() throws
+// "No resource with given identifier found" — seen in the full-suite run of wave 23.
+async function unreadAfterReload(page: import('@playwright/test').Page): Promise<number> {
+  await page.reload()
+  await waitForHydration(page)
+  return page.evaluate(() =>
+    fetch('/api/notifications').then((r) => r.json()).then((d: { unread: number }) => d.unread))
+}
 
 test('opening the tray reads rows older than the 20 it shows; a reload keeps the badge clear', async ({ page }) => {
   const me = await db.user.findFirstOrThrow({ where: { email: ADMIN.email } })
@@ -542,12 +768,23 @@ test('opening the tray reads rows older than the 20 it shows; a reload keeps the
   await expect(bell.getByText('5', { exact: true })).toHaveCount(0)
   await expect.poll(() => db.notification.count({ where: { userId: me.id, readAt: null } })).toBe(0)
 
-  const reloaded = page.waitForResponse(isBellLoad)
-  await page.reload()
-  await waitForHydration(page)
-  expect(((await (await reloaded).json()) as { unread: number }).unread).toBe(0)
+  expect(await unreadAfterReload(page)).toBe(0)
   await expect(bell.getByText('5', { exact: true })).toHaveCount(0)
 })
+
+// The page's one event stream (use-events.ts) is open. An event that the server
+// emits before the stream of a page is subscribed is LOST: nothing replays it, and
+// the bell then waits for its 30 s poll. Measured in wave 23 — with /api/events
+// held for 8 s, the server read the bell row after 1 s and the badge stayed at "1"
+// until the poll. So a test that makes the server emit an event for a page it has
+// just loaded waits for the stream first. This narrows the window; it does not
+// close it: `open` can come one query before the server-side subscribe. On a page
+// with no useEvents consumer the wait never resolves (the test then fails at its
+// timeout; it never passes wrongly).
+async function waitForEventStream(page: import('@playwright/test').Page) {
+  await page.waitForFunction(() =>
+    (globalThis as unknown as { __labhubEventRegistry?: { es: EventSource } }).__labhubEventRegistry?.es.readyState === 1)
+}
 
 // Wave 22: reading a DM in chat reads its bell row — the tray is never opened.
 test('reading a DM in chat clears its bell without opening the tray', async ({ page, browser }) => {
@@ -561,6 +798,7 @@ test('reading a DM in chat clears its bell without opening the tray', async ({ p
   const bell = page.getByRole('button', { name: 'Notifications' })
   await page.goto('/dashboard')
   await waitForHydration(page)
+  await waitForEventStream(page) // the `notif` event of Bob's message must reach this page
 
   // Bob starts a DM to the admin ("Roland") through the UI and sends one message.
   await bob.goto('/chat')
@@ -580,16 +818,14 @@ test('reading a DM in chat clears its bell without opening the tray', async ({ p
   // — a client-side navigation, so the same Bell must drop its badge on its own.
   await page.goto('/chat')
   await waitForHydration(page)
+  await waitForEventStream(page) // the `read` event of the next step must reach this page
   await expect(bell.getByText('1', { exact: true })).toBeVisible()
   await page.getByRole('link', { name: /Dm Bob/ }).click()
   await expect(page.getByRole('log', { name: 'Messages' }).getByText('bell dm hello')).toBeVisible()
   await expect(bell.getByText('1', { exact: true })).toHaveCount(0, { timeout: 15_000 })
   await expect.poll(() => db.notification.count({ where: { userId: me.id, readAt: null } })).toBe(0)
 
-  const reloaded = page.waitForResponse(isBellLoad)
-  await page.reload()
-  await waitForHydration(page)
-  expect(((await (await reloaded).json()) as { unread: number }).unread).toBe(0)
+  expect(await unreadAfterReload(page)).toBe(0)
   await expect(bell.getByText('1', { exact: true })).toHaveCount(0)
 
   await bobCtx.close()

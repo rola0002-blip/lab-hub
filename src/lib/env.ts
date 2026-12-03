@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { isValidVapidSubject } from './push-subject'
 
 const schema = z.object({
   DATABASE_URL: z.string().min(1),
@@ -11,6 +12,14 @@ const schema = z.object({
   SMTP_FROM: z.string().default('LabHub <no-reply@localhost>'),
   VAPID_PUBLIC_KEY: z.string().default(''),
   VAPID_PRIVATE_KEY: z.string().default(''),
+  // Optional contact URI signed into every web push (the VAPID `sub` claim): a mailto:
+  // address or an https: URL. Unset/blank ⇒ derived from APP_URL (src/lib/push-subject.ts).
+  // Apple's push service answers 403 BadJwtToken for a name that is not public (localhost,
+  // *.local …), so set this when APP_URL is not a public https URL.
+  VAPID_SUBJECT: z
+    .string()
+    .optional()
+    .refine((v) => !v || !v.trim() || isValidVapidSubject(v.trim()), { message: 'must be a mailto: address or an https: URL' }),
   // Max sign-in + sign-up attempts per 60 s in better-auth's per-IP rate limiter
   // (src/lib/auth.ts). Behind the SP7 Cloudflare tunnel, AUTH_TRUSTED_IP_HEADER=cf-connecting-ip
   // makes the limiter genuinely per-client, so the code default of 10 is correct in production

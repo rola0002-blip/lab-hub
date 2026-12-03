@@ -67,8 +67,13 @@ resubscribes on `pushsubscriptionchange`, and each app launch re-posts
 rotated endpoints and re-mints granted-but-missing subscriptions (iOS
 revokes push silently), so phone alerts survive OS-side churn without
 re-running the wizard. Members enable phone push via the bell's "Set up
-notifications" wizard, which ends with a real test ping; the admin
-settings page shows who has push enabled.
+notifications" wizard. Its test reports what the push service answered for
+that device — accepted, rejected (with the status and reason), or no
+answer — and renews a registration that the server lost or that expired; a
+device with push on keeps a "Send a test notification" row in the bell.
+Every push is sent with `high` urgency and a 10-second limit, and a
+rejected push is written to the server log. The admin settings page shows
+who has push enabled.
 A 60-minute unread-chat digest email follows (at most one per hour;
 mentions, DMs, and thread replies — never bot messages).
 Membership is the single authorization rule: you only ever read, search, or
@@ -287,6 +292,19 @@ Paste the printed `Public Key` and `Private Key` into `.env` as
 `VAPID_PUBLIC_KEY` and `VAPID_PRIVATE_KEY`, then restart the app. Leave both
 blank to keep push disabled (the same way blank SMTP keeps email queued). Users
 still opt in per browser from the chat UI after keys are set.
+
+Every push is signed with a sender identity (the VAPID subject). LabHub uses
+`APP_URL` when it is a public `https://` address. Set `VAPID_SUBJECT` (a
+`mailto:` address or an `https:` URL) when it is not. Apple's push service
+rejects a sender on a name that is not public (`localhost`, `*.local`) with
+`403 BadJwtToken`, and iPhones and iPads then receive nothing; Google and
+Mozilla accept such a sender. The wizard's test and the server log both show
+the push service's answer.
+
+Keep the VAPID keys. A device registers for one public key: after a change of
+the keys, the push services reject every push to an existing registration, and
+each member must register that device again (bell → "Send a test notification" →
+"Send test notification" → "Still nothing? Reset notifications on this device").
 
 ## Slack import
 

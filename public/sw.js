@@ -7,7 +7,10 @@ const OFFLINE_CACHE = 'labhub-offline-v1'
 const OFFLINE_URL = '/offline.html'
 
 self.addEventListener('install', (event) => {
-  event.waitUntil(caches.open(OFFLINE_CACHE).then((c) => c.add(OFFLINE_URL)))
+  // skipWaiting: this worker holds only the push handler and the offline page (no
+  // versioned asset cache), so a corrected worker replaces the old one at once
+  // instead of waiting for every LabHub window to close — on a phone, days.
+  event.waitUntil(caches.open(OFFLINE_CACHE).then((c) => c.add(OFFLINE_URL)).then(() => self.skipWaiting()))
 })
 
 self.addEventListener('activate', (event) => {
@@ -32,8 +35,28 @@ self.addEventListener('fetch', (event) => {
 })
 
 self.addEventListener('push', (event) => {
-  const data = event.data ? event.data.json() : { title: 'LabHub', body: '', url: '/' }
-  event.waitUntil(self.registration.showNotification(data.title, { body: data.body, tag: data.tag, data: { url: data.url } }))
+  // ALWAYS show something. Safari revokes the push permission of a site whose
+  // worker receives a push and presents nothing (Apple: "Safari doesn't support
+  // invisible push notifications"), so a payload this handler cannot read still
+  // produces the fallback notification.
+  let data = { title: 'LabHub', body: '', url: '/' }
+  try {
+    const j = event.data ? event.data.json() : null
+    if (j && typeof j === 'object') data = Object.assign(data, j)
+  } catch (e) { /* not JSON: keep the fallback */ }
+  const options = {
+    body: typeof data.body === 'string' ? data.body : '',
+    data: { url: typeof data.url === 'string' ? data.url : '/' },
+  }
+  // A tagged push REPLACES the notification of the same conversation (or bell
+  // type). Chromium replaces silently unless renotify is set, so only the first
+  // message of a conversation alerted. renotify needs a non-empty tag (Chromium
+  // throws a TypeError without one); Safari and Firefox ignore the option.
+  if (typeof data.tag === 'string' && data.tag) {
+    options.tag = data.tag
+    options.renotify = true
+  }
+  event.waitUntil(self.registration.showNotification(typeof data.title === 'string' && data.title ? data.title : 'LabHub', options))
 })
 
 // VAPID keys are base64url; the Push API wants raw bytes (push-subscribe.ts parity).

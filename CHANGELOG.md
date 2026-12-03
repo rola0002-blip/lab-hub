@@ -15,6 +15,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   next restart started the previously pinned version. `update.sh` also removes
   older local LabHub images (about 3 GB each) and keeps the version it
   replaced, which `rollback.sh` now starts without a rebuild.
+- **Phone notifications now reach iPhones and iPads.** LabHub signed every web
+  push with a placeholder sender address (`mailto:admin@labhub.local`). Apple's
+  push service rejects a sender address that is not public (`403
+  BadJwtToken`), so no iPhone or iPad ever received a push — and the server
+  discarded the rejection, so nothing showed it. The sender address now comes
+  from `APP_URL` (the server's public https address) or from the new optional
+  `VAPID_SUBJECT` setting. The VAPID keys do not change, so a device that is
+  already set up keeps its registration. Android and desktop browsers were not
+  affected: Google and Mozilla accept the old address.
+- **Pushes ask for immediate delivery.** Every push is sent with `high`
+  urgency (Apple attempts immediate delivery only then; the default was
+  `normal`) and with a 10-second limit per request. The devices of one member
+  are sent to at the same time, and chat fan-out no longer waits for a push
+  service, so a slow one cannot delay another device or another member.
+- **"Send test notification" reports the real result.** It showed "Sent!" in
+  every case, even when the push service had rejected the push. It now
+  reports what the push service answered for this device, renews a
+  registration that the server lost or that expired, and names the error when
+  the server setup is wrong. A device with notifications on keeps a "Send a
+  test notification" row in the bell, and can reset its registration from the
+  wizard — the cure for a registration that was made for other VAPID keys.
+- **Chrome, Edge and Android alert for each new message.** A newer push
+  replaced the notification of the same conversation without a sound, so only
+  the first message alerted. The service worker also shows a notification for
+  a push it cannot read (Safari revokes the permission of a site that shows
+  nothing), and a corrected service worker now takes over at once.
+- Rejected and unanswered pushes are written to the server log with the
+  service, status and reason (at most one line per kind per hour; never the
+  device endpoint).
+- **Keyboard focus stays in a dialog in two more cases.** Shift+Tab pressed
+  right after a dialog opened (the focus is then on the dialog title) moved
+  the focus to the page behind the dialog, and so did Tab from a status line
+  at the end of a dialog. Both now wrap to the last and the first control of
+  the dialog. After a test notification, the result line takes the focus when
+  the pressed button no longer holds it.
 
 ## [0.36.1] - 2026-11-21
 
