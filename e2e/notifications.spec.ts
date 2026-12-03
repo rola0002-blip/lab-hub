@@ -770,6 +770,18 @@ test('opening the tray reads rows older than the 20 it shows; a reload keeps the
   await expect(bell.getByText('5', { exact: true })).toHaveCount(0)
 })
 
+// The page's one event stream (use-events.ts) is open. An event that the server
+// emits before the stream of a page is subscribed is LOST: nothing replays it, and
+// the bell then waits for its 30 s poll. Measured in wave 23 — with /api/events
+// held for 8 s, the server read the bell row after 1 s and the badge stayed at "1"
+// until the poll. So a test that makes the server emit an event for a page it has
+// just loaded waits for the stream first. (`open` comes one query before the
+// server-side subscribe; the steps that follow are far slower than that.)
+async function waitForEventStream(page: import('@playwright/test').Page) {
+  await page.waitForFunction(() =>
+    (globalThis as unknown as { __labhubEventRegistry?: { es: EventSource } }).__labhubEventRegistry?.es.readyState === 1)
+}
+
 // Wave 22: reading a DM in chat reads its bell row — the tray is never opened.
 test('reading a DM in chat clears its bell without opening the tray', async ({ page, browser }) => {
   test.setTimeout(120_000)
@@ -782,6 +794,7 @@ test('reading a DM in chat clears its bell without opening the tray', async ({ p
   const bell = page.getByRole('button', { name: 'Notifications' })
   await page.goto('/dashboard')
   await waitForHydration(page)
+  await waitForEventStream(page) // the `notif` event of Bob's message must reach this page
 
   // Bob starts a DM to the admin ("Roland") through the UI and sends one message.
   await bob.goto('/chat')
@@ -801,6 +814,7 @@ test('reading a DM in chat clears its bell without opening the tray', async ({ p
   // — a client-side navigation, so the same Bell must drop its badge on its own.
   await page.goto('/chat')
   await waitForHydration(page)
+  await waitForEventStream(page) // the `read` event of the next step must reach this page
   await expect(bell.getByText('1', { exact: true })).toBeVisible()
   await page.getByRole('link', { name: /Dm Bob/ }).click()
   await expect(page.getByRole('log', { name: 'Messages' }).getByText('bell dm hello')).toBeVisible()
