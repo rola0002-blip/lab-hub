@@ -169,7 +169,7 @@ line when you deliberately upgrade the connector.
 - [ ] The two `launchd` agents survive a **reboot**: after power-cycling, `colima` + the stack come up automatically and `https://labhub.<domain>` is reachable; the 03:00 backup agent fires and produces an artifact.
 - [ ] **Security headers:** `curl -sI https://labhub.<domain>/` shows HSTS, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`, and the report-only CSP; a document fetch via `/uploads/...` shows `nosniff`.
 - [ ] **Lighthouse "Installable" PWA audit** (Chrome DevTools) passes over HTTPS — the previously deferred check, now runnable.
-- [ ] **Real phone push test:** on a phone, open `https://labhub.<domain>`, install the PWA, opt into notifications, trigger a notifying event (e.g. a mention/DM), and confirm a **push notification is delivered** — proving VAPID keys reached the container and delivery works.
+- [ ] **Real phone push test (run it on an iPhone as well as on Android):** on a phone, open `https://labhub.<domain>`, install the PWA, opt into notifications, then press **Send test notification** in the wizard (bell → "Send a test notification" on a device that is already set up). The wizard reports what the push service answered; confirm that a **push notification is delivered** on the device. Apple answers `403 BadJwtToken` when the sender identity is not public — `APP_URL` must be the public `https://` address, or set `VAPID_SUBJECT`. Then trigger a notifying event (e.g. a mention/DM) while the phone user is idle.
 - [ ] Nothing is reachable off-box on a raw port: from another machine, `curl http://<host-lan-ip>:3000/` and `:5432` both fail to connect (loopback-only binds).
 
 ## 14. Accepted-as-is (SP7 §7.3/§11)

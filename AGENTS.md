@@ -120,3 +120,11 @@ never commit it); public docs: `docs/features.md`, `docs/desktop.md`,
 - Hand-written migrations: additive + guarded, applied to BOTH `labhub` and
   `labhub_test`; if a migration file is edited post-apply, update
   `_prisma_migrations` checksums in both DBs.
+- Web push: never hard-code the VAPID subject. Apple answers `403 BadJwtToken` for a
+  sender that is not public (`*.local`, `localhost`), and a hard-coded
+  `mailto:admin@labhub.local` kept every iPhone silent from 2026-07 to v0.36.1.
+  `src/lib/push-subject.ts` resolves it from `VAPID_SUBJECT` or the public https
+  `APP_URL`. `sendPush` returns what each push service answered — never discard it,
+  and never log or return a push endpoint (it is a capability URL). No test may
+  contact a real push service: inject the sender, `vi.mock('web-push')`, or use
+  `page.route`; e2e runs with the VAPID keys blank.
