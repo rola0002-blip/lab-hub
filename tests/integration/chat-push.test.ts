@@ -2,11 +2,15 @@ import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { prisma } from '@/lib/db'
 import { resetDb, makeUser } from '../factories'
 import { saveSubscription, deleteSubscription, sendPush } from '@/lib/push'
+import { _resetFailureLogForTests } from '@/lib/push-failure-log'
 
 const SUB = { endpoint: 'https://push.example/ep1', keys: { p256dh: 'k1', auth: 'a1' } }
 
 describe('web push', () => {
-  beforeEach(resetDb)
+  beforeEach(async () => {
+    await resetDb()
+    _resetFailureLogForTests()
+  })
 
   it('upserts by endpoint and moves a re-registered endpoint to the new user', async () => {
     const a = await makeUser()
@@ -29,10 +33,71 @@ describe('web push', () => {
     const sender = vi.fn(async (endpoint: string) => {
       if (endpoint === SUB.endpoint) throw Object.assign(new Error('gone'), { statusCode: 410 })
     })
-    await sendPush(u.id, { title: 't', body: 'b', url: '/chat/x' }, sender)
+    const outcomes = await sendPush(u.id, { title: 't', body: 'b', url: '/chat/x' }, sender)
     expect(sender).toHaveBeenCalledTimes(2)
     expect(await prisma.pushSubscription.count()).toBe(1) // the 410 endpoint (ep1) pruned
     expect((await prisma.pushSubscription.findFirstOrThrow()).endpoint).toBe('https://push.example/ep2')
+    expect(outcomes).toHaveLength(2)
+    expect(outcomes.find((o) => o.endpoint === SUB.endpoint)).toMatchObject({ result: 'gone', statusCode: 410 })
+    expect(outcomes.find((o) => o.endpoint === 'https://push.example/ep2')).toMatchObject({ result: 'sent', statusCode: null })
+  })
+
+  const APPLE = { endpoint: 'https://web.push.apple.com/tok-apple', keys: { p256dh: 'ka', auth: 'aa' } }
+  const GOOGLE = { endpoint: 'https://fcm.googleapis.com/fcm/send/tok-google', keys: { p256dh: 'kg', auth: 'ag' } }
+  const MOZ = { endpoint: 'https://updates.push.services.mozilla.com/wpush/v2/tok-moz', keys: { p256dh: 'km', auth: 'am' } }
+  // Never a network call: the injected sender stands in for every push service.
+  const rejectingSender = () => vi.fn(async (endpoint: string) => {
+    if (endpoint === APPLE.endpoint) throw Object.assign(new Error('forbidden'), { statusCode: 403, body: '{"reason":"BadJwtToken"}' })
+    if (endpoint === MOZ.endpoint) throw new Error('Socket timeout')
+  })
+
+  it('reports one outcome per device, keeps a rejected subscription and logs it without the endpoint', async () => {
+    const u = await makeUser()
+    for (const s of [APPLE, GOOGLE, MOZ]) await saveSubscription(u.id, s)
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const outcomes = await sendPush(u.id, { title: 't', body: 'b', url: '/chat/x' }, rejectingSender())
+      const by = (service: string) => outcomes.find((o) => o.service === service)
+      expect(outcomes).toHaveLength(3)
+      expect(by('apple')).toMatchObject({ endpoint: APPLE.endpoint, result: 'rejected', statusCode: 403, reason: 'BadJwtToken' })
+      expect(by('google')).toMatchObject({ endpoint: GOOGLE.endpoint, result: 'sent' })
+      expect(by('mozilla')).toMatchObject({ endpoint: MOZ.endpoint, result: 'unavailable', statusCode: null, reason: 'Socket timeout' })
+      expect(await prisma.pushSubscription.count()).toBe(3) // only 404/410 prunes
+      const lines = err.mock.calls.map((c) => c.map(String).join(' '))
+      expect(lines.some((l) => l.includes('service=apple') && l.includes('status=403') && l.includes('BadJwtToken'))).toBe(true)
+      expect(lines.some((l) => l.includes('service=mozilla') && l.includes('Socket timeout'))).toBe(true)
+      for (const l of lines) {
+        expect(l).not.toContain('tok-apple')
+        expect(l).not.toContain('tok-moz')
+        expect(l).not.toContain('tok-google')
+      }
+    } finally {
+      err.mockRestore()
+    }
+  })
+
+  it('logs a repeated failure once per kind', async () => {
+    const u = await makeUser()
+    await saveSubscription(u.id, APPLE)
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const sender = rejectingSender()
+      await sendPush(u.id, { title: 't', body: 'b', url: '/' }, sender)
+      await sendPush(u.id, { title: 't', body: 'b', url: '/' }, sender)
+      expect(sender).toHaveBeenCalledTimes(2)
+      expect(err.mock.calls.filter((c) => c.map(String).join(' ').includes('service=apple'))).toHaveLength(1)
+    } finally {
+      err.mockRestore()
+    }
+  })
+
+  // The integration run carries no VAPID_* (vitest does not load .env); a shell that
+  // exports them would make this a real send, so the test steps aside then.
+  it.skipIf(!!process.env.VAPID_PUBLIC_KEY)('returns no outcome when push is disabled and no sender is injected', async () => {
+    const u = await makeUser()
+    await saveSubscription(u.id, SUB)
+    expect(await sendPush(u.id, { title: 't', body: 'b', url: '/' })).toEqual([])
+    expect(await prisma.pushSubscription.count()).toBe(1)
   })
 
   it('deleteSubscription removes only the owner’s row', async () => {

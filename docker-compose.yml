@@ -41,8 +41,10 @@ services:
       # trusted-IP values never reach the container and it silently falls back to zod
       # defaults ('' ⇒ push dead; 10; x-forwarded-for). The :- defaults keep Mac dev
       # unaffected (blank VAPID ⇒ push dormant; 10 ⇒ current limiter; blank header ⇒ XFF).
+      # VAPID_SUBJECT is optional: blank ⇒ the app derives the push sender identity from APP_URL.
       VAPID_PUBLIC_KEY: ${VAPID_PUBLIC_KEY:-}
       VAPID_PRIVATE_KEY: ${VAPID_PRIVATE_KEY:-}
+      VAPID_SUBJECT: ${VAPID_SUBJECT:-}
       AUTH_RATE_LIMIT_MAX: ${AUTH_RATE_LIMIT_MAX:-10}
       AUTH_TRUSTED_IP_HEADER: ${AUTH_TRUSTED_IP_HEADER:-}
       # SP7 F1 — optional one-time bootstrap gate. Set (init-env.sh mints it) ⇒ the setup wizard

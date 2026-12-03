@@ -13,7 +13,7 @@ import { renderBody } from './mentions'
 type Seams = {
   hasLive?: (uid: string) => boolean
   isActive?: (uid: string) => boolean
-  push?: (uid: string, p: { title: string; body: string; url: string; tag?: string }) => Promise<void>
+  push?: (uid: string, p: { title: string; body: string; url: string; tag?: string }) => Promise<unknown>
   // NOTE: the default (tryReservePush) is STATEFUL — returning true reserves
   // the 60s squelch window. Injected test seams usually want a stateless stub.
   canPush?: (uid: string, cid: string) => boolean
@@ -75,9 +75,11 @@ export async function fanoutMessage(
       // Push is ACTIVITY-gated, not connection-gated: an open tab or a
       // desktop app in the tray must not silence the phone — only real,
       // recent use may. The server-side squelch caps one push per
-      // (user, conversation) / 60 s.
+      // (user, conversation) / 60 s. Fire-and-forget (the notify() posture): a
+      // push is a network round trip to Apple or Google (up to PUSH_TIMEOUT_MS)
+      // and must never hold up the bells of the members after this one.
       if (shouldAlert && !isActive(member.userId) && canPush(member.userId, c.id)) {
-        await push(member.userId, { title: pushTitle, body: pushBody, url: pushUrl, tag: c.id }).catch(() => {})
+        void push(member.userId, { title: pushTitle, body: pushBody, url: pushUrl, tag: c.id }).catch(() => {})
       }
     }
     // Wave 22: fan-out runs after the msg event, so a reader already looking at the

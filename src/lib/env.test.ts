@@ -36,4 +36,14 @@ describe('parseEnv', () => {
     expect(parseEnv({ ...base, AUTH_TRUSTED_IP_HEADER: 'cf-connecting-ip' }).AUTH_TRUSTED_IP_HEADER).toBe('cf-connecting-ip')
     expect(parseEnv(base).AUTH_RATE_LIMIT_MAX).toBe(10) // code default preserved under the tunnel model
   })
+  it('VAPID_SUBJECT is optional: absent ⇒ undefined, blank passes, a mailto:/https: value passes verbatim, anything else throws', () => {
+    const base = { DATABASE_URL: 'postgresql://x', BETTER_AUTH_SECRET: 'x'.repeat(32) }
+    expect(parseEnv(base).VAPID_SUBJECT).toBeUndefined()
+    expect(parseEnv({ ...base, VAPID_SUBJECT: '' }).VAPID_SUBJECT).toBe('')
+    expect(parseEnv({ ...base, VAPID_SUBJECT: '   ' }).VAPID_SUBJECT).toBe('   ')
+    expect(parseEnv({ ...base, VAPID_SUBJECT: 'mailto:ops@lab.example.org' }).VAPID_SUBJECT).toBe('mailto:ops@lab.example.org')
+    expect(parseEnv({ ...base, VAPID_SUBJECT: 'https://lab.example.org' }).VAPID_SUBJECT).toBe('https://lab.example.org')
+    expect(() => parseEnv({ ...base, VAPID_SUBJECT: 'ops@lab.example.org' })).toThrow(/VAPID_SUBJECT/)
+    expect(() => parseEnv({ ...base, VAPID_SUBJECT: 'http://lab.example.org' })).toThrow(/VAPID_SUBJECT/)
+  })
 })
