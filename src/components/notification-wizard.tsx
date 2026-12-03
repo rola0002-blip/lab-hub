@@ -1,20 +1,39 @@
 'use client'
 import { useEffect, useState } from 'react'
-import { BellPlus, Check, Send } from 'lucide-react'
+import { BellPlus, Check, RotateCcw, Send } from 'lucide-react'
 import { Modal } from './ui/modal'
 import { useNotificationStatus } from './hooks/use-notification-state'
-import { subscribeToPush } from '@/lib/push-subscribe'
+import { subscribeToPush, currentPushEndpoint, resetPushSubscription } from '@/lib/push-subscribe'
+import { pushTestMessage, pushTestWithRepair, type PushTestMessage, type PushTestResponse } from '@/lib/push-report'
+
+const TEST_FAILED: PushTestMessage = { tone: 'error', text: 'The test was not sent. Check your connection and try again.' }
+
+// The server never claims success for a rejected push: it answers what each push
+// service said (src/lib/push-report.ts). null = the request itself failed.
+async function postTest(endpoint: string | null): Promise<PushTestResponse | null> {
+  try {
+    const r = await fetch('/api/push/test', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(endpoint ? { endpoint } : {}),
+    })
+    return r.ok ? ((await r.json()) as PushTestResponse) : null
+  } catch {
+    return null
+  }
+}
 
 // "Get notified" setup surface (2026-09 notifications design): walks a
 // member to fully-enabled phone push — install / permission / subscribe —
-// and closes the loop with a REAL test ping. State-aware: insecure deploys
-// warn, iOS-in-Safari routes to Add-to-Home-Screen first, denied permission
-// guides to OS settings. Renders through the shared Modal (focus trap,
-// restore, Escape, overlay-dismiss) instead of a hand-rolled overlay.
+// and closes the loop with a REAL test ping whose result is what the push
+// service answered (wave 23: never "Sent!" for a rejected push). State-aware:
+// insecure deploys warn, iOS-in-Safari routes to Add-to-Home-Screen first,
+// denied permission guides to OS settings. Renders through the shared Modal
+// (focus trap, restore, Escape, overlay-dismiss) instead of a hand-rolled overlay.
 export function NotificationWizard({ open, onClose }: { open: boolean; onClose: () => void }) {
   const { status, refresh } = useNotificationStatus()
   const [busy, setBusy] = useState(false)
-  const [testSent, setTestSent] = useState(false)
+  const [testResult, setTestResult] = useState<PushTestMessage | null>(null)
+  const [didReset, setDidReset] = useState(false)
   const [error, setError] = useState(false)
   // Task 9 browser-popups step: Notification.permission is read-only, so the
   // grant from requestPermission() would never re-render — mirror it in state.
@@ -22,12 +41,13 @@ export function NotificationWizard({ open, onClose }: { open: boolean; onClose: 
 
   // Deliberate reset on the OPEN TRANSITION only (deps [open], never onClose):
   // Bell re-renders on every 30 s poll / SSE event, and an effect keyed on
-  // onClose's identity would re-run mid-visit and wipe the "Sent!" note.
-  // Each wizard visit starts clean (test not sent, no stale error).
+  // onClose's identity would re-run mid-visit and wipe the test result.
+  // Each wizard visit starts clean (no test result, no stale error).
   useEffect(() => {
     if (!open) return
     // eslint-disable-next-line react-hooks/set-state-in-effect
-    setTestSent(false)
+    setTestResult(null)
+    setDidReset(false)
     setError(false)
     setPopupPerm(typeof Notification !== 'undefined' ? Notification.permission : 'unsupported')
   }, [open])
@@ -68,12 +88,22 @@ export function NotificationWizard({ open, onClose }: { open: boolean; onClose: 
     }
   }
 
-  async function sendTest() {
+  // One press: test, repair a registration the server lost or the push service
+  // reports dead, test again (pushTestWithRepair) — then show what the push
+  // service really answered. forceReset is the "Still nothing?" escape hatch.
+  async function sendTest(forceReset = false) {
     setBusy(true)
+    setTestResult(null)
     try {
-      const r = await fetch('/api/push/test', { method: 'POST' })
-      if (r.ok) setTestSent(true)
-    } catch { /* transient */ } finally { setBusy(false) }
+      if (forceReset) await resetPushSubscription()
+      const res = await pushTestWithRepair({
+        endpoint: currentPushEndpoint, test: postTest, resubscribe: subscribeToPush, reset: resetPushSubscription,
+      })
+      setTestResult(res ? pushTestMessage(res) : TEST_FAILED)
+    } finally {
+      setBusy(false)
+      refresh()
+    }
   }
 
   // Task 9 "Browser popups" step, shared by the pre-push (ready/denied) and
@@ -147,8 +177,19 @@ export function NotificationWizard({ open, onClose }: { open: boolean; onClose: 
               className="mt-3 flex w-full items-center justify-center gap-2 rounded-lg border border-border px-3 py-2 text-sm font-medium text-default hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring-focus)] disabled:opacity-50">
               <Send size={16} aria-hidden /> Send test notification
             </button>
-            {testSent && <p className="mt-2 text-xs text-subtle">Sent! Check your devices — it should arrive with a sound within a few seconds.</p>}
           </div>
+        )}
+        {testResult && (
+          <p className={`mt-2 text-xs ${testResult.tone === 'ok' ? 'text-muted' : testResult.tone === 'warn' ? 'text-default' : 'text-[var(--text-danger)]'}`}>
+            {testResult.text}
+          </p>
+        )}
+        {testResult?.hint && <p className="mt-1 text-xs text-subtle">{testResult.hint}</p>}
+        {testResult?.canReset && !didReset && (
+          <button type="button" onClick={() => { setDidReset(true); void sendTest(true) }} disabled={busy}
+            className="mt-2 flex min-h-8 items-center gap-1.5 rounded px-1 text-xs font-medium text-[var(--text-accent)] hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring-focus)] disabled:opacity-50">
+            <RotateCcw size={14} aria-hidden /> Still nothing? Reset notifications on this device
+          </button>
         )}
       </div>
       {error && <p role="alert" className="mt-2 text-xs text-[var(--text-danger)]">Couldn&apos;t enable notifications — check the permission prompt and try again.</p>}

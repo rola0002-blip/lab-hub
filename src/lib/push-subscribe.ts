@@ -32,7 +32,10 @@ export async function subscribeToPush(): Promise<boolean> {
     // rotation with zero network calls in the steady state. fetch doesn't
     // throw on 4xx/5xx — only record the marker once the server accepted it.
     if (res.ok && typeof window !== 'undefined' && j.endpoint) window.localStorage.setItem(PUSH_ENDPOINT_KEY, j.endpoint)
-    return true
+    // The server refused or failed the POST: this device is NOT registered. This
+    // returned `true` before, so the wizard showed "enabled" for a device the
+    // server never stored.
+    return res.ok
   } catch (e) {
     console.warn('Push opt-in failed:', e)
     return false
@@ -74,5 +77,43 @@ export async function healPushSubscription(): Promise<void> {
     if (res.ok && j.endpoint) window.localStorage.setItem(PUSH_ENDPOINT_KEY, j.endpoint)
   } catch (e) {
     console.warn('Push heal failed:', e)
+  }
+}
+
+// This device's live push endpoint, or null (no service worker, no subscription).
+export async function currentPushEndpoint(): Promise<string | null> {
+  try {
+    if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return null
+    const reg = await navigator.serviceWorker.getRegistration()
+    const sub = await reg?.pushManager.getSubscription()
+    return sub?.toJSON().endpoint ?? null
+  } catch {
+    return null
+  }
+}
+
+// Drop this device's subscription and mint a new one (a NEW endpoint): the only
+// cure once the push service answers 404/410 for the old endpoint, or when the old
+// subscription was minted for another server key. The old server row is deleted
+// best-effort (a `gone` push already pruned it).
+export async function resetPushSubscription(): Promise<boolean> {
+  try {
+    const reg = await navigator.serviceWorker.getRegistration()
+    const sub = await reg?.pushManager.getSubscription()
+    if (sub) {
+      const old = sub.toJSON().endpoint
+      await sub.unsubscribe()
+      window.localStorage.removeItem(PUSH_ENDPOINT_KEY)
+      if (old) {
+        await fetch('/api/push/subscription', {
+          method: 'DELETE', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ endpoint: old }),
+        }).catch(() => { /* best-effort cleanup */ })
+      }
+    }
+    return await subscribeToPush()
+  } catch (e) {
+    console.warn('Push reset failed:', e)
+    return false
   }
 }

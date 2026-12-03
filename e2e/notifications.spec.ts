@@ -28,10 +28,14 @@ test('bell tray offers notification setup; wizard opens and closes', async ({ pa
   await expect(page.getByRole('dialog', { name: 'Get notified' })).not.toBeVisible()
 })
 
-test('push test endpoint answers ok for a signed-in member', async ({ page }) => {
+test('push test endpoint reports that push is not configured (e2e has no VAPID keys)', async ({ page }) => {
   await page.goto('/chat')
-  const status = await page.evaluate(() => fetch('/api/push/test', { method: 'POST' }).then((r) => r.status))
+  const { status, body } = await page.evaluate(() =>
+    fetch('/api/push/test', { method: 'POST' }).then(async (r) => ({ status: r.status, body: (await r.json()) as unknown })))
   expect(status).toBe(200)
+  // playwright.config.ts blanks VAPID_* for the e2e server: push is disabled, so
+  // the server can never call a real push service from a spec.
+  expect(body).toEqual({ ok: true, enabled: false, devices: 0, sent: 0, thisDevice: null, failures: [] })
 })
 
 test('setup row stays visible without scrolling when the list overflows', async ({ page }) => {
@@ -52,6 +56,147 @@ test('setup row stays visible without scrolling when the list overflows', async 
   expect(box!.y + box!.height).toBeLessThanOrEqual(500)
   // The list really is populated AND scrolls in its own region — not an empty-tray fluke.
   await expect(page.getByText('overflow row 11')).toBeVisible()
+})
+
+// Wave 23: the wizard's test reports what the push service answered and repairs
+// a dead registration. Every push endpoint below is intercepted by page.route —
+// and push is disabled for the e2e server (playwright.config.ts) — so no spec
+// can reach a real push service.
+const W23_EP = 'https://fcm.googleapis.com/fcm/send/e2e-w23'
+
+// A device whose push is ON: granted permission + a service-worker registration
+// that holds a subscription. Headless Chromium has no push service, so the
+// registration is a fake; window.__push records what the page did to it.
+async function fakeSubscribedDevice(page: import('@playwright/test').Page) {
+  await page.addInitScript((ep) => {
+    class FakeNotification {
+      static permission = 'granted'
+      static requestPermission() { return Promise.resolve('granted') }
+      onclick: (() => void) | null = null
+      close() {}
+    }
+    const w = window as unknown as { Notification: unknown; __push: { subscribed: boolean; endpoint: string; unsubscribes: number; subscribes: number } }
+    w.Notification = FakeNotification
+    const state = { subscribed: true, endpoint: ep, unsubscribes: 0, subscribes: 0 }
+    w.__push = state
+    const sub = () => ({
+      toJSON: () => ({ endpoint: state.endpoint, keys: { p256dh: 'k', auth: 'a' } }),
+      unsubscribe: () => { state.subscribed = false; state.unsubscribes++; return Promise.resolve(true) },
+    })
+    const reg = {
+      showNotification: () => Promise.resolve(),
+      pushManager: {
+        getSubscription: () => Promise.resolve(state.subscribed ? sub() : null),
+        subscribe: () => {
+          state.subscribed = true
+          state.subscribes++
+          state.endpoint = `${ep}-renewed-${state.subscribes}`
+          return Promise.resolve(sub())
+        },
+      },
+    }
+    // The launch heal compares this marker with the live endpoint: equal ⇒ no call.
+    localStorage.setItem('labhub.push-endpoint', ep)
+    Object.defineProperty(navigator, 'serviceWorker', {
+      value: { ready: Promise.resolve(reg), register: () => Promise.resolve(reg), getRegistration: () => Promise.resolve(reg) },
+      configurable: true,
+    })
+  }, W23_EP)
+}
+
+test('a device with push on can reopen the wizard; the test reports what the push service answered', async ({ page }) => {
+  const calls: (string | null)[] = []
+  // Installed BEFORE the navigation: a route added mid-page severs SSE (v0.27.1).
+  await page.route('**/api/push/test', async (route) => {
+    calls.push((route.request().postDataJSON() as { endpoint?: string } | null)?.endpoint ?? null)
+    await route.fulfill({
+      json: {
+        ok: true, enabled: true, devices: 1, sent: 0,
+        thisDevice: { result: 'rejected', service: 'apple', statusCode: 403, reason: 'BadJwtToken' },
+        failures: [{ service: 'apple', result: 'rejected', statusCode: 403, reason: 'BadJwtToken' }],
+      },
+    })
+  })
+  await fakeSubscribedDevice(page)
+  await page.goto('/chat')
+  await waitForHydration(page)
+
+  await page.getByRole('button', { name: 'Notifications', exact: true }).click()
+  const row = page.getByRole('button', { name: /Send a test notification/ })
+  await expect(row).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Set up notifications' })).toHaveCount(0)
+  await row.click()
+
+  const dialog = page.getByRole('dialog', { name: 'Get notified' })
+  await expect(dialog.getByText('Push is enabled on this device.')).toBeVisible()
+  await dialog.getByRole('button', { name: 'Send test notification' }).click()
+  await expect(dialog.getByText(
+    'Apple rejected the notification (403 BadJwtToken). This is a server setup problem. Tell your admin.',
+    { exact: true },
+  )).toBeVisible()
+  await expect(dialog.getByText('Sent!')).toHaveCount(0)
+  expect(calls).toEqual([W23_EP])
+  await expect(dialog.getByRole('button', { name: /Still nothing\?/ })).toHaveCount(0)
+})
+
+test('a dead registration is renewed by one press; a manual reset stays available once', async ({ page }) => {
+  const calls: (string | null)[] = []
+  const posted: string[] = []
+  const deleted: string[] = []
+  // All intercepts BEFORE the navigation (v0.27.1: a mid-page route severs SSE).
+  await page.route('**/api/push/vapid', (route) => route.fulfill({ json: { publicKey: 'AAAA' } }))
+  await page.route('**/api/push/subscription', async (route) => {
+    const req = route.request()
+    const ep = (req.postDataJSON() as { endpoint: string }).endpoint
+    if (req.method() === 'DELETE') {
+      deleted.push(ep)
+      await route.fulfill({ status: 200, json: { ok: true } })
+    } else {
+      posted.push(ep)
+      await route.fulfill({ status: 201, json: { ok: true } })
+    }
+  })
+  await page.route('**/api/push/test', async (route) => {
+    const ep = (route.request().postDataJSON() as { endpoint?: string } | null)?.endpoint ?? null
+    calls.push(ep)
+    await route.fulfill({
+      json: ep === W23_EP
+        ? {
+            ok: true, enabled: true, devices: 1, sent: 0,
+            thisDevice: { result: 'gone', service: 'google', statusCode: 410, reason: null },
+            failures: [{ service: 'google', result: 'gone', statusCode: 410, reason: null }],
+          }
+        : {
+            ok: true, enabled: true, devices: 1, sent: 1,
+            thisDevice: { result: 'sent', service: 'google', statusCode: null, reason: null },
+            failures: [],
+          },
+    })
+  })
+  await fakeSubscribedDevice(page)
+  await page.goto('/chat')
+  await waitForHydration(page)
+
+  await page.getByRole('button', { name: 'Notifications', exact: true }).click()
+  await page.getByRole('button', { name: /Send a test notification/ }).click()
+  const dialog = page.getByRole('dialog', { name: 'Get notified' })
+  await expect(dialog.getByText('Push is enabled on this device.')).toBeVisible()
+  await dialog.getByRole('button', { name: 'Send test notification' }).click()
+
+  const sentLine = dialog.getByText('Sent to this device. It arrives in a few seconds.', { exact: true })
+  await expect(sentLine).toBeVisible()
+  expect(calls).toEqual([W23_EP, W23_EP + '-renewed-1'])
+  expect(posted).toEqual([W23_EP + '-renewed-1'])
+  expect(deleted).toEqual([W23_EP])
+  expect(await page.evaluate(() => (window as unknown as { __push: { unsubscribes: number } }).__push.unsubscribes)).toBe(1)
+
+  const reset = dialog.getByRole('button', { name: 'Still nothing? Reset notifications on this device' })
+  await reset.click()
+  await expect.poll(() => calls.length).toBe(3)
+  expect(calls[2]).toBe(W23_EP + '-renewed-2')
+  expect(await page.evaluate(() => (window as unknown as { __push: { unsubscribes: number } }).__push.unsubscribes)).toBe(2)
+  await expect(reset).toHaveCount(0)
+  await expect(sentLine).toBeVisible()
 })
 
 // Task 8 (v0.32.0): every qualifying message alerts — the 3 s burst throttle

@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import Link from 'next/link'
 import { usePathname, useRouter } from 'next/navigation'
 import {
-  Bell as BellIcon, BellPlus, Check, Hash, AtSign, MessageSquare,
+  Bell as BellIcon, BellPlus, BellRing, Check, Hash, AtSign, MessageSquare,
   CalendarClock, CalendarCheck, CalendarX, UserPlus, CircleCheck, ClipboardCheck, Megaphone,
   GraduationCap, Smartphone, X,
   type LucideIcon,
@@ -132,6 +132,7 @@ export default function Bell({ soundsSeed = false }: { soundsSeed?: boolean }) {
   const { status: notifyState, refresh: refreshNotify } = useNotificationStatus()
   const [wizardOpen, setWizardOpen] = useState(false)
   const notifyAttention = notifyState !== null && notifyState !== 'shell' && notifyState !== 'done'
+  const notifyDone = notifyState === 'done'
   const closeWizard = useCallback(() => { setWizardOpen(false); refreshNotify() }, [refreshNotify])
   const install = useInstallPrompt() // PWA install affordance lives in this tray too
   const { enabled: sounds } = useSoundsEnabled(soundsSeed) // server seed until the device opts in/out itself
@@ -403,7 +404,7 @@ export default function Bell({ soundsSeed = false }: { soundsSeed?: boolean }) {
               )
             })}
           </div>
-          {(notifyAttention || install.show) && (
+          {(notifyAttention || notifyDone || install.show) && (
             <div className="shrink-0 p-2 pt-1">
               {notifyAttention && (
                 <div className="mt-1 border-t border-border pt-1">
@@ -415,6 +416,25 @@ export default function Bell({ soundsSeed = false }: { soundsSeed?: boolean }) {
                     <span className="min-w-0 flex-1">
                       <span className="block text-sm font-medium text-default">Set up notifications</span>
                       <span className="block text-xs text-subtle">Get sounds and alerts on your devices.</span>
+                    </span>
+                  </button>
+                </div>
+              )}
+              {notifyDone && (
+                // A device with push ON keeps a way back to the wizard (wave 23):
+                // its test button is the only place a member can see what the
+                // push service answers for THIS device. The "Set up" row above
+                // disappears once setup is complete, which left a dead
+                // registration untestable. No amber dot: nothing needs attention.
+                <div className="mt-1 border-t border-border pt-1">
+                  <button type="button" onClick={() => setWizardOpen(true)}
+                    className="flex w-full items-center gap-2.5 rounded-lg p-2 text-left transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring-focus)]">
+                    <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[var(--radius-avatar)] bg-active text-muted">
+                      <BellRing size={18} aria-hidden />
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block text-sm font-medium text-default">Send a test notification</span>
+                      <span className="block text-xs text-subtle">Check that alerts reach this device.</span>
                     </span>
                   </button>
                 </div>

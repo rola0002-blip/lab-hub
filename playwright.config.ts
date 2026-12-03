@@ -45,6 +45,12 @@ export default defineConfig({
       // (t && t.length > 0 ⇒ gate disabled), so the wizard shows no token field
       // and runWizard needs no token step.
       SETUP_TOKEN: '',
+      // Blank (not omitted) for the same reason as SETUP_TOKEN: a local run inherits
+      // the machine's .env — the PRODUCTION VAPID keys. With push disabled the dev
+      // server can never call a real push service, whatever a spec stores, and local
+      // runs match CI (which has no .env).
+      VAPID_PUBLIC_KEY: '',
+      VAPID_PRIVATE_KEY: '',
       // A dedicated relative uploads dir: uploadsDir() is
       // path.resolve(UPLOADS_DIR ?? './data/uploads') — an empty string is NOT
       // nullish, so '' would resolve to the CWD; and inheriting a machine's
