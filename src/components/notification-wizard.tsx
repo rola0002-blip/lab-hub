@@ -56,6 +56,7 @@ export function NotificationWizard({ open, onClose }: { open: boolean; onClose: 
     setTestResult(null)
     setDidReset(false)
     setError(false)
+    focusResult.current = false // a reset that was running when the wizard closed
     setPopupPerm(typeof Notification !== 'undefined' ? Notification.permission : 'unsupported')
   }, [open])
 

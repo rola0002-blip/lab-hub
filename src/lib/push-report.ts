@@ -36,13 +36,14 @@ export function pushService(endpoint: string): PushService {
 
 // A push service's error body is remote text (JSON from Apple and Mozilla, HTML
 // or plain text from Google). Keep one short plain piece of it — it reaches the
-// log and the wizard. Every word that holds a slash is dropped first: a URL in an
-// error text can be a push endpoint, and an endpoint is a capability URL.
+// log and the wizard. Every word that holds a slash, a backslash or a percent
+// sign is dropped first: a URL in an error text — plain or percent-encoded — can
+// be a push endpoint, and an endpoint is a capability URL.
 function clean(text: string | null): string | null {
   if (!text) return null
   const s = text
     .replace(/<[^>]*>/g, ' ')
-    .replace(/\S*\/\S*/g, ' ')
+    .replace(/\S*[/\\%]\S*/g, ' ')
     .replace(/[^A-Za-z0-9 _.:,'()-]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
@@ -130,7 +131,8 @@ function failureMessage(
     const head = `${who} rejected the notification${detail(f)}.`
     if (SENDER_FAULT.test(f.reason ?? '')) return { tone: 'error', text: `${head} This is a server setup problem. Tell your admin.` }
     if (!own) return { tone: 'error', text: `${head} Tell your admin.` }
-    return { tone: 'error', text: `${head} Reset notifications on this device. If the problem stays, tell your admin.`, canReset: true }
+    // The text must stay true AFTER the one manual reset, when the wizard hides the button.
+    return { tone: 'error', text: `${head} A reset of notifications on this device can correct this. If it does not, tell your admin.`, canReset: true }
   }
   if (f.result === 'gone' || f.result === 'not_registered') return { tone: 'error', text: EXPIRED }
   return { tone: 'warn', text: `${who} did not accept the notification${detail(f)}. Try again in a minute.` }

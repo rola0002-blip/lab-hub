@@ -68,6 +68,9 @@ describe('classifyPushError', () => {
     expect(classifyPushError({ statusCode: 403, body: '{"reason":"see https://web.push.apple.com/SECRETTOKEN"}' }).reason).toBe('see')
     // A reason that is ONLY a URL leaves nothing.
     expect(classifyPushError({ statusCode: 400, body: 'https://web.push.apple.com/SECRETTOKEN' }).reason).toBeNull()
+    // Percent-encoded and backslash forms hold no slash, and are dropped too.
+    expect(classifyPushError({ statusCode: 400, body: 'bad token https%3A%2F%2Fweb.push.apple.com%2FSECRETTOKEN' }).reason).toBe('bad token')
+    expect(classifyPushError({ message: 'refused https:\\\\host\\SECRETTOKEN now' }).reason).toBe('refused now')
   })
 
   it('408, 429 and 5xx → unavailable', () => {
@@ -168,23 +171,23 @@ describe('pushTestMessage', () => {
   it('any other rejection of THIS device → the reset offer (a registration made for another server key)', () => {
     expect(pushTestMessage(resp({ sent: 0, thisDevice: dev({ result: 'rejected', statusCode: 400, reason: 'VapidPkHashMismatch' }) }))).toEqual({
       tone: 'error',
-      text: 'Apple rejected the notification (400 VapidPkHashMismatch). Reset notifications on this device. If the problem stays, tell your admin.',
+      text: 'Apple rejected the notification (400 VapidPkHashMismatch). A reset of notifications on this device can correct this. If it does not, tell your admin.',
       canReset: true,
     })
   })
 
   it('rejected with neither status nor reason → no parentheses', () => {
     expect(pushTestMessage(resp({ thisDevice: dev({ result: 'rejected', service: 'other' }) })).text).toBe(
-      'The push service rejected the notification. Reset notifications on this device. If the problem stays, tell your admin.',
+      'The push service rejected the notification. A reset of notifications on this device can correct this. If it does not, tell your admin.',
     )
   })
 
   it('rejected with only a status or only a reason', () => {
     expect(pushTestMessage(resp({ thisDevice: dev({ result: 'rejected', service: 'google', statusCode: 400 }) })).text).toBe(
-      'Google rejected the notification (400). Reset notifications on this device. If the problem stays, tell your admin.',
+      'Google rejected the notification (400). A reset of notifications on this device can correct this. If it does not, tell your admin.',
     )
     expect(pushTestMessage(resp({ thisDevice: dev({ result: 'rejected', service: 'microsoft', reason: 'x' }) })).text).toBe(
-      'Microsoft rejected the notification (x). Reset notifications on this device. If the problem stays, tell your admin.',
+      'Microsoft rejected the notification (x). A reset of notifications on this device can correct this. If it does not, tell your admin.',
     )
   })
 

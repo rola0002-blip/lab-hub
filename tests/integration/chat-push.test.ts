@@ -98,12 +98,17 @@ describe('web push', () => {
     const gate = new Promise<void>((r) => { release = r })
     let started = 0
     // Every send waits until ALL three have started. One-by-one sends would wait
-    // forever on the first device (the test would time out).
+    // forever on the first device: the race below turns that into a clear failure.
     const sender = vi.fn(async () => {
       if (++started === 3) release()
       await gate
     })
-    const outcomes = await sendPush(u.id, { title: 't', body: 'b', url: '/' }, sender)
+    const outcomes = await Promise.race([
+      sendPush(u.id, { title: 't', body: 'b', url: '/' }, sender),
+      new Promise<'held up'>((r) => setTimeout(() => r('held up'), 3_000)),
+    ])
+    expect(started, 'a device waited for another device').toBe(3)
+    if (outcomes === 'held up') throw new Error('the sends did not finish')
     expect(sender).toHaveBeenCalledTimes(3)
     expect(outcomes.map((o) => o.result)).toEqual(['sent', 'sent', 'sent'])
   })
