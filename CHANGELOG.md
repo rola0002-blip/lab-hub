@@ -44,6 +44,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Rejected and unanswered pushes are written to the server log with the
   service, status and reason (at most one line per kind per hour; never the
   device endpoint).
+- **Keyboard focus stays in a dialog in two more cases.** Shift+Tab pressed
+  right after a dialog opened (the focus is then on the dialog title) moved
+  the focus to the page behind the dialog, and so did Tab from a status line
+  at the end of a dialog. Both now wrap to the last and the first control of
+  the dialog. After a test notification, the result line takes the focus when
+  the pressed button no longer holds it.
 
 ## [0.36.1] - 2026-11-21
 

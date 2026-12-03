@@ -56,17 +56,20 @@ export function NotificationWizard({ open, onClose }: { open: boolean; onClose: 
     setTestResult(null)
     setDidReset(false)
     setError(false)
-    focusResult.current = false // a reset that was running when the wizard closed
+    focusResult.current = false // a test that was running when the wizard closed
     setPopupPerm(typeof Notification !== 'undefined' ? Notification.permission : 'unsupported')
   }, [open])
 
-  // The reset button unmounts while it holds the focus (its press clears the
-  // result line that carries it). Hand the focus to the new result line, or a
-  // keyboard user is left on <body>.
+  // A pressed button cannot keep the focus through a test: the test button is
+  // disabled while the test runs (a browser moves the focus off a disabled
+  // control), and the reset button is gone after its one use. When the result
+  // arrives and the focus is on nothing, hand it to the result line — never
+  // leave a keyboard user on <body>. A user who moved the focus elsewhere keeps it.
   useEffect(() => {
     if (!testResult || !focusResult.current) return
     focusResult.current = false
-    resultRef.current?.focus()
+    const active = document.activeElement
+    if (!active || active === document.body) resultRef.current?.focus()
   }, [testResult])
 
   if (!open) return null
@@ -109,6 +112,7 @@ export function NotificationWizard({ open, onClose }: { open: boolean; onClose: 
   // reports dead, test again (pushTestWithRepair) — then show what the push
   // service really answered. forceReset is the "Still nothing?" escape hatch.
   async function sendTest(forceReset = false) {
+    focusResult.current = true
     setBusy(true)
     setTesting(true)
     setTestResult(null)
@@ -213,7 +217,7 @@ export function NotificationWizard({ open, onClose }: { open: boolean; onClose: 
         )}
         {testResult?.hint && <p className="mt-1 text-xs text-subtle">{testResult.hint}</p>}
         {testResult?.canReset && !didReset && (
-          <button type="button" onClick={() => { setDidReset(true); focusResult.current = true; void sendTest(true) }} disabled={busy}
+          <button type="button" onClick={() => { setDidReset(true); void sendTest(true) }} disabled={busy}
             className="mt-2 flex min-h-8 items-center gap-1.5 rounded px-1 text-xs font-medium text-[var(--text-accent)] hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring-focus)] disabled:opacity-50">
             <RotateCcw size={14} aria-hidden /> Still nothing? Reset notifications on this device
           </button>

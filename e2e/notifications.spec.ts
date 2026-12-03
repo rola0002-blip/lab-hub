@@ -129,11 +129,28 @@ test('a device with push on can reopen the wizard; the test reports what the pus
 
   const dialog = page.getByRole('dialog', { name: 'Get notified' })
   await expect(dialog.getByText('Push is enabled on this device.')).toBeVisible()
-  await dialog.getByRole('button', { name: 'Send test notification' }).click()
-  await expect(dialog.getByText(
+  const testButton = dialog.getByRole('button', { name: 'Send test notification' })
+  // The dialog opens with the focus on its heading, which is not in the tab
+  // order. Shift+Tab from there wraps to the last control: the focus never
+  // leaves the dialog (use-focus-trap, shared by every modal).
+  await expect(dialog.getByRole('heading', { name: 'Get notified' })).toBeFocused()
+  await page.keyboard.press('Shift+Tab')
+  await expect(testButton).toBeFocused()
+  await testButton.click()
+  const rejected = dialog.getByText(
     'Apple rejected the notification (403 BadJwtToken). This is a server setup problem. Tell your admin.',
     { exact: true },
-  )).toBeVisible()
+  )
+  await expect(rejected).toBeVisible()
+  // The pressed button is disabled during the test and loses the focus: the
+  // result line takes it (a keyboard user is never left on <body>).
+  await expect(rejected).toBeFocused()
+  // The result line is the last element of the dialog and is not in the tab
+  // order either: Tab from it wraps to the first control.
+  await page.keyboard.press('Tab')
+  await expect(dialog.getByRole('button', { name: 'Close', exact: true })).toBeFocused()
+  await page.keyboard.press('Shift+Tab')
+  await expect(testButton).toBeFocused()
   await expect(dialog.getByText('Sent!')).toHaveCount(0)
   expect(calls).toEqual([W23_EP])
   await expect(dialog.getByRole('button', { name: /Still nothing\?/ })).toHaveCount(0)
